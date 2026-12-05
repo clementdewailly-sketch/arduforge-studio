@@ -34,8 +34,8 @@ jobs:
           if (-not $env:GH_TOKEN) { throw "Secret RELEASES_TOKEN manquant (voir MISE_EN_PLACE.md)" }
           $v = python -c "import forge; print(forge.__version__)"
           "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          gh release view "v$v" --repo $env:DEPOT_VERSIONS *> $null
-          if ($LASTEXITCODE -eq 0) {
+          $brouillon = gh release view "v$v" --repo $env:DEPOT_VERSIONS --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $brouillon -eq "false") {
             "DEJA_PUBLIEE=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
             Write-Host "La version $v est déjà publiée : rien à faire."
           }
@@ -87,6 +87,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
+          # Dépôt encore vide : on crée un premier fichier, sinon GitHub refuse les versions
+          gh api "repos/$env:DEPOT_VERSIONS/contents/README.md" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $texte = "# ArduForge Studio`n`nInstallateurs Windows d'ArduForge Studio : télécharge la dernière version dans **Releases**.`n"
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($texte))
+            gh api -X PUT "repos/$env:DEPOT_VERSIONS/contents/README.md" -f message="Initialisation" -f content=$b64 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Impossible d'initialiser $env:DEPOT_VERSIONS" }
+          }
+          # Brouillon laissé par une tentative ratée : on le retire avant de republier
+          gh release delete "v$env:VERSION" --repo $env:DEPOT_VERSIONS --yes --cleanup-tag *> $null
+          $global:LASTEXITCODE = 0
           gh release create "v$env:VERSION" --target main `
             "installateur\sortie\ArduForge-Setup-$env:VERSION.exe" `
             "installateur\sortie\ArduForge-Setup-$env:VERSION.exe.sha256" `
