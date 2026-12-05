@@ -122,6 +122,7 @@ Clic droit dans le code → « Demander à Claude » pour une sélection.
 
 - Dans les parenthèses d'un appel, une bulle affiche la signature, le paramètre en cours et son rôle en français.
 - Au survol d'un nom : déclaration, fichier, ligne et commentaire. **Ctrl+clic** : aller à la définition.
+- Parenthèses, crochets, accolades et guillemets se ferment tout seuls (désactivable dans Apparence > Éditeur).
 
 ## Aide au montage
 

@@ -126,6 +126,11 @@ class _ZoneNumeros(QWidget):
         self.editeur.peindre_numeros(event)
 
 
+PAIRES = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
+FERMANTS = {")", "]", "}"}
+PAIRES_AUTO = True  # réglage Apparence > Éditeur
+
+
 class Infobulle(QFrame):
     """Petite fiche flottante dans l'éditeur (aide aux paramètres, survol)."""
 
@@ -340,6 +345,63 @@ class EditeurCode(QPlainTextEdit):
         elif popup.isVisible() and texte:
             popup.hide()
 
+    def _paires(self, e) -> bool:
+        """Parenthèses, crochets, accolades et guillemets fermés automatiquement. True si la touche est traitée."""
+        if not PAIRES_AUTO or e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
+            return False
+        c = self.textCursor()
+        doc = self.document()
+        avant_c = doc.characterAt(c.position() - 1)
+        apres_c = doc.characterAt(c.position())
+        ligne = c.block().text()[: c.positionInBlock()]
+        if e.key() == Qt.Key.Key_Backspace and not c.hasSelection():
+            if avant_c in PAIRES and PAIRES[avant_c] == apres_c:  # ( | )  ->  rien
+                c.beginEditBlock()
+                c.deletePreviousChar()
+                c.deleteChar()
+                c.endEditBlock()
+                return True
+            return False
+        t = e.text()
+        if len(t) != 1:
+            return False
+        if c.hasSelection() and t in PAIRES:  # entoure la sélection
+            debut, fin = c.selectionStart(), c.selectionEnd()
+            c.beginEditBlock()
+            c.setPosition(fin)
+            c.insertText(PAIRES[t])
+            c.setPosition(debut)
+            c.insertText(t)
+            c.endEditBlock()
+            c.setPosition(debut + 1)
+            c.setPosition(fin + 1, QTextCursor.MoveMode.KeepAnchor)
+            self.setTextCursor(c)
+            return True
+        if (t in FERMANTS or t in "\"'") and apres_c == t and not c.hasSelection():
+            if t in "\"'" and ligne.count(t) % 2 == 0:
+                pass  # on ouvre une nouvelle chaîne
+            else:
+                c.movePosition(QTextCursor.MoveOperation.Right)  # on passe par-dessus le fermant
+                self.setTextCursor(c)
+                return True
+        if t not in PAIRES or c.hasSelection():
+            return False
+        sans_chaines = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", ligne)
+        if "//" in sans_chaines or sans_chaines.count('"') % 2 or sans_chaines.count("'") % 2:
+            return False  # dans un commentaire ou une chaîne : on n'ajoute rien
+        if apres_c and not (apres_c.isspace() or apres_c in ")]};,\u2029"):
+            return False  # juste avant un mot : on laisse tel quel
+        if t in "\"'" and avant_c and (avant_c.isalnum() or avant_c in "\\_"):
+            return False  # apostrophe dans un mot, caractère échappé
+        if t == "'" and ligne.rstrip().startswith("#"):
+            return False
+        c.beginEditBlock()
+        c.insertText(t + PAIRES[t])
+        c.endEditBlock()
+        c.movePosition(QTextCursor.MoveOperation.Left)
+        self.setTextCursor(c)
+        return True
+
     def _touche(self, e):
         c = self.textCursor()
         if self._champs:
@@ -356,13 +418,22 @@ class EditeurCode(QPlainTextEdit):
                 return
             c.insertText("  ")
             return
+        if self._paires(e):
+            return
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             ligne = c.block().text()[: c.positionInBlock()]
-            indent = re.match(r"\s*", ligne).group(0)
+            base = indent = re.match(r"\s*", ligne).group(0)
             if ligne.rstrip().endswith("{"):
                 indent += "  "
-            super().keyPressEvent(e)
-            self.textCursor().insertText(indent)
+            reste = c.block().text()[c.positionInBlock():]
+            c.beginEditBlock()
+            c.insertText("\n" + indent)
+            if ligne.rstrip().endswith("{") and reste.lstrip().startswith("}"):
+                pos = c.position()  # {|}  ->  bloc ouvert avec l'accolade sur sa propre ligne
+                c.insertText("\n" + base)
+                c.setPosition(pos)
+            c.endEditBlock()
+            self.setTextCursor(c)
             return
         if e.key() == Qt.Key.Key_BraceRight:
             ligne = c.block().text()

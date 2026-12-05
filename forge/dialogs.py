@@ -247,6 +247,11 @@ class DialogueApparence(QDialog):
         f.addRow("Police du code :", self.police)
         f.addRow("Taille :", self.taille)
         f.addRow("Animations :", self.anim)
+        from . import editor
+        self.paires_initial = editor.PAIRES_AUTO
+        self.paires = QCheckBox("Fermer automatiquement ( ) [ ] { } et les guillemets", checked=editor.PAIRES_AUTO)
+        self.paires.toggled.connect(lambda v: setattr(editor, "PAIRES_AUTO", v))
+        f.addRow("", self.paires)
 
         general = QWidget()
         v = QVBoxLayout(general)
@@ -412,10 +417,13 @@ class DialogueApparence(QDialog):
     def _valider(self):
         self.r.setValue("presets", json.dumps(self._choix_presets()))
         self.r.setValue("animations", self.anim.currentData())
+        self.r.setValue("paires_auto", self.paires.isChecked())
         self.accept()
 
     def reject(self):
         themes.definir_presets(self.presets_initiaux)
+        from . import editor
+        editor.PAIRES_AUTO = self.paires_initial
         animations.definir(self.anim_initial, themes.get(self.initial[0]))
         self.appliquer_fn(*self.initial)
         super().reject()

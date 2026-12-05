@@ -1,3 +1,10 @@
+## Nouveautés de la 1.3.1
+
+- **Parenthèses automatiques** : taper ( [ { " ou ' ajoute le caractère fermant, le curseur se place entre les deux.
+  Taper le fermant passe par-dessus, Retour arrière entre deux caractères vides supprime la paire, et une sélection
+  est entourée. Entrée entre { } ouvre un bloc indenté. Rien n'est ajouté dans un commentaire, une chaîne ou juste
+  avant un mot. Désactivable dans Affichage > Apparence > Éditeur.
+
 ## Nouveautés de la 1.3.0
 
 - **Aide aux paramètres** : dans les parenthèses d'un appel, une bulle montre la signature avec le paramètre en cours

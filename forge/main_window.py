@@ -99,6 +99,8 @@ class FenetrePrincipale(QMainWindow):
         except (TypeError, ValueError):
             pass
         self.toast = animations.Toast(self)
+        from . import editor
+        editor.PAIRES_AUTO = str(self.r.value("paires_auto", True)).lower() != "false"
         self.appliquer_apparence(self.r.value("theme", theme.DEFAUT), int(self.r.value("police", 11)),
                                  self.r.value("police_famille", ""), self.r.value("explorateur", "structure"))
 
