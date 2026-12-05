@@ -28,6 +28,9 @@ ARDUINO = (
     "Serial1 Serial2 Serial3 Wire SPI EEPROM PROGMEM F digitalPinToInterrupt bitRead bitWrite lowByte highByte"
 ).split()
 
+CONTROLE = "if else for while do switch case default break continue return goto try catch throw".split()
+MOTS_TYPE = [m for m in MOTS_CLES if m not in CONTROLE]
+
 CONSTANTES = (
     "HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN A0 A1 A2 A3 A4 A5 A6 A7 RISING FALLING CHANGE "
     "MSBFIRST LSBFIRST DEC HEX BIN OCT PI HALF_PI TWO_PI DEG_TO_RAD RAD_TO_DEG SERIAL_8N1"
@@ -56,12 +59,15 @@ class ColorationCpp(QSyntaxHighlighter):
             self.rehighlight()
 
     def appliquer_theme(self, t):
-        mots = r"\b(" + "|".join(MOTS_CLES) + r")\b"
+        mots = r"\b(" + "|".join(MOTS_TYPE) + r")\b"
+        controle = r"\b(" + "|".join(CONTROLE) + r")\b"
         ard = r"\b(" + "|".join(ARDUINO) + r")\b"
         const = r"\b(" + "|".join(CONSTANTES) + r")\b"
+        gras = t.get("mots_gras", True)
         self.regles = [
             (QRegularExpression(r"\b(0x[0-9A-Fa-f]+|0b[01]+|\d+\.?\d*[fFuUlL]*)\b"), _fmt(t["nombre"])),
-            (QRegularExpression(mots), _fmt(t["mot"], gras=True)),
+            (QRegularExpression(mots), _fmt(t["mot"], gras=gras)),
+            (QRegularExpression(controle), _fmt(t["controle"], gras=gras)),
             (QRegularExpression(ard), _fmt(t["arduino"])),
             (QRegularExpression(const), _fmt(t["constante"])),
         ]
@@ -127,6 +133,8 @@ class EditeurCode(QPlainTextEdit):
         self.theme = themes.get(theme)
         self.zone = _ZoneNumeros(self)
         police = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        if not famille and "Consolas" in QFontDatabase.families():
+            famille = "Consolas"  # police de code de Windows (celle de VS Code)
         if famille:
             police.setFamily(famille)
         police.setPointSize(taille)

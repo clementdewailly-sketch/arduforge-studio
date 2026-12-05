@@ -324,9 +324,15 @@ class DialogueCouleurs(QDialog):
         self.nom = QLineEdit(self.t["titre"], maxLength=40)
         self.sombre = QCheckBox("Thème sombre", checked=self.t["sombre"])
         self.sombre.toggled.connect(lambda v: self._modifier("sombre", v))
+        self.gras = QCheckBox("Mots-clés en gras", checked=self.t.get("mots_gras", True))
+        self.gras.toggled.connect(lambda v: self._modifier("mots_gras", v))
+        cases = QHBoxLayout()
+        cases.addWidget(self.sombre)
+        cases.addWidget(self.gras)
+        cases.addStretch()
         haut = QFormLayout()
         haut.addRow("Nom :", self.nom)
-        haut.addRow("", self.sombre)
+        haut.addRow("", cases)
 
         # accents rapides
         rapides = QHBoxLayout()
@@ -415,13 +421,15 @@ class DialogueCouleurs(QDialog):
         self.t = themes.nettoyer(data, self.t)  # seules les couleurs valides sont reprises
         self.nom.setText(self.t["titre"])
         self.sombre.setChecked(self.t["sombre"])
+        self.gras.setChecked(self.t.get("mots_gras", True))
         self._modifier("titre", self.t["titre"])
 
     def _exporter(self):
         f, _ = QFileDialog.getSaveFileName(self, "Exporter le thème", f"{self.nom.text() or 'theme'}.json",
                                            "Thème (*.json)")
         if f:
-            data = {"titre": self.nom.text(), "sombre": self.t["sombre"], **{k: self.t[k] for k in themes.CLES}}
+            data = {"titre": self.nom.text(), "sombre": self.t["sombre"], "mots_gras": self.t.get("mots_gras", True),
+                    **{k: self.t[k] for k in themes.CLES}}
             Path(f).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
     def _enregistrer(self):

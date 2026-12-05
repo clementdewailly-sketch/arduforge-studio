@@ -71,7 +71,8 @@ clic droit sur un fichier → **Copier dans ma bibliothèque de modules**. Les f
 
 ## Couleurs du code
 
-Affichage > Apparence > **Personnaliser les couleurs** : 36 couleurs réglables. Le groupe
+Affichage > Apparence > **Personnaliser les couleurs** : 31 couleurs réglables, plus le gras des mots-clés.
+Les thèmes **VS Code sombre** et **VS Code clair** reprennent les couleurs de Visual Studio Code. Le groupe
 **« Tes symboles et constantes »** colore à part les constantes (`OUTPUT`, `INPUT`, `HIGH`, `LED_BUILTIN`,
 tes `#define` et `const`), tes variables, tes fonctions et tes classes — y compris celles des modules importés.
 

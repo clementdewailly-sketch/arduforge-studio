@@ -1,13 +1,8 @@
-## Nouveautés de la 1.2.0
+## Nouveautés de la 1.2.1
 
-**App iPhone**
-- Ta bibliothèque de modules est visible : description, fichiers, code coloré, et dans quels projets le module est utilisé.
-- Partage du code depuis l'iPhone : « Partager le fichier » (AirDrop, Messages, Notes…), « Texte brut » à copier,
-  « Envoyer par e-mail », et « Partager tout le projet / le module (.zip) ».
-
-**Couleurs**
-- Nouvelles couleurs réglables (Affichage > Apparence > Personnaliser les couleurs > « Tes symboles et constantes ») :
-  constantes (OUTPUT, INPUT, HIGH, LED_BUILTIN, tes #define et const), variables, fonctions, classes.
-- L'éditeur reconnaît tes symboles et ceux des modules importés, dans tous les fichiers du projet.
-- Mêmes couleurs dans l'app iPhone et dans l'assistant.
-- Les thèmes perso existants reçoivent automatiquement des couleurs assorties pour ces nouveautés.
+- Deux nouveaux thèmes aux couleurs de Visual Studio Code : **VS Code sombre** (Dark Modern) et **VS Code clair**
+  (Light Modern) — Affichage > Apparence.
+- Nouvelle couleur réglable : les mots de contrôle (if, for, while, return…) séparés des mots de type (int, void, const…),
+  comme dans VS Code. Les thèmes existants gardent leur apparence.
+- Option « Mots-clés en gras » dans l'éditeur de couleurs (désactivée dans les thèmes VS Code).
+- Police du code par défaut : Consolas, comme VS Code (modifiable dans Apparence).

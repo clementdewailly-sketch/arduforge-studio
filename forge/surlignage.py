@@ -2,9 +2,9 @@
 import html
 import re
 
-from .editor import ARDUINO, CONSTANTES, MOTS_CLES
+from .editor import ARDUINO, CONSTANTES, CONTROLE, MOTS_CLES
 
-_MOTS, _ARD, _CONST = set(MOTS_CLES), set(ARDUINO), set(CONSTANTES)
+_MOTS, _ARD, _CONST, _CTRL = set(MOTS_CLES), set(ARDUINO), set(CONSTANTES), set(CONTROLE)
 _JETONS = re.compile(r"""
     (?P<comment>//[^\n]*|/\*.*?(?:\*/|$))
   | (?P<prepro>^[ \t]*\#[^\n]*)
@@ -24,7 +24,7 @@ def jetons(code: str, symboles: dict | None = None):
         genre = m.lastgroup
         if genre == "ident":
             mot = m.group()
-            genre = ("mot" if mot in _MOTS else "arduino" if mot in _ARD else "constante" if mot in _CONST
+            genre = ("controle" if mot in _CTRL else "mot" if mot in _MOTS else "arduino" if mot in _ARD else "constante" if mot in _CONST
                      else symboles.get(mot))
         res.append((m.group(), genre))
         pos = m.end()
