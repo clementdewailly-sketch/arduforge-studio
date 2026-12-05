@@ -30,12 +30,9 @@ Le jeton ne peut écrire que dans `arduforge-releases` : même en cas de fuite, 
 ## 3. Publier une version
 
 1. Mettre à jour `__version__` dans `forge/__init__.py` (ex. `1.1.0`) et le texte de `NOUVEAUTES.md`.
-2. Commit, puis tag et envoi :
-   ```
-   git tag v1.1.0
-   git push origin main --tags
-   ```
-3. GitHub construit l'appli sur Windows, la teste, crée l'installateur et le publie (~10 min, onglet *Actions*).
+2. Commit puis `git push` sur `main`.
+3. GitHub voit la nouvelle version, construit l'appli sur Windows, la teste, crée l'installateur et le publie
+   (~10 min, onglet *Actions* de `arduforge-studio`). Une version déjà publiée n'est jamais refaite.
 4. Les applis installées affichent le bandeau « ArduForge 1.1.0 est disponible ».
 
 ## 4. Première installation sur le PC

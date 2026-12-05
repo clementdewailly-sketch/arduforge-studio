@@ -1,16 +1,14 @@
 # Publie une version : construit l'.exe et l'installateur sur Windows, puis les met dans le dépôt public
 # des versions, où l'appli va chercher ses mises à jour.
-# Déclenchement : pousser un tag  v1.2.3  (la version doit être la même que dans forge/__init__.py).
+# Déclenchement : changer __version__ dans forge/__init__.py puis pousser sur main.
+# Si cette version est déjà publiée, rien n'est refait.
 name: Publier une version
 
 on:
   push:
-    tags: ["v*.*.*"]
+    branches: [main]
+    paths: ["forge/__init__.py", ".github/workflows/publier.yml"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag existant à (re)publier, ex. v1.0.0"
-        required: true
 
 permissions:
   contents: read
@@ -20,28 +18,35 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     env:
-      TAG: ${{ inputs.tag || github.ref_name }}
+      DEPOT_VERSIONS: clementdewailly-sketch/arduforge-releases
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Version
+      - name: Version à publier
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          $v = "$env:TAG".TrimStart("v")
+          if (-not $env:GH_TOKEN) { throw "Secret RELEASES_TOKEN manquant (voir MISE_EN_PLACE.md)" }
+          $v = python -c "import forge; print(forge.__version__)"
           "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          $code = python -c "import forge; print(forge.__version__)"
-          if ($code -ne $v) { throw "forge/__init__.py indique $code mais le tag est $env:TAG" }
+          gh release view "v$v" --repo $env:DEPOT_VERSIONS *> $null
+          if ($LASTEXITCODE -eq 0) {
+            "DEJA_PUBLIEE=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            Write-Host "La version $v est déjà publiée : rien à faire."
+          }
+          $global:LASTEXITCODE = 0
 
       - name: Dépendances
+        if: env.DEJA_PUBLIEE != '1'
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt pyinstaller
 
       - name: Construire l'application (.exe)
+        if: env.DEJA_PUBLIEE != '1'
         run: >
           python -m PyInstaller --noconfirm --windowed --name "ArduForge Studio"
           --icon assets/arduforge.ico --add-data "assets;assets"
@@ -49,6 +54,7 @@ jobs:
           main.py
 
       - name: Test de démarrage de l'application construite
+        if: env.DEJA_PUBLIEE != '1'
         timeout-minutes: 3
         shell: pwsh
         env:
@@ -58,6 +64,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "L'application ne démarre pas (code $($p.ExitCode))" }
 
       - name: Installateur (Inno Setup)
+        if: env.DEJA_PUBLIEE != '1'
         shell: pwsh
         run: |
           choco upgrade innosetup -y --no-progress
@@ -67,6 +74,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Échec de l'installateur" }
 
       - name: Empreinte SHA-256
+        if: env.DEJA_PUBLIEE != '1'
         shell: pwsh
         run: |
           $f = "installateur\sortie\ArduForge-Setup-$env:VERSION.exe"
@@ -74,14 +82,14 @@ jobs:
           Get-Content "$f.sha256"
 
       - name: Publier dans le dépôt public des versions
+        if: env.DEJA_PUBLIEE != '1'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          if (-not $env:GH_TOKEN) { throw "Secret RELEASES_TOKEN manquant (voir MISE_EN_PLACE.md)" }
-          gh release create "v$env:VERSION" `
+          gh release create "v$env:VERSION" --target main `
             "installateur\sortie\ArduForge-Setup-$env:VERSION.exe" `
             "installateur\sortie\ArduForge-Setup-$env:VERSION.exe.sha256" `
-            --repo clementdewailly-sketch/arduforge-releases `
+            --repo $env:DEPOT_VERSIONS `
             --title "ArduForge Studio $env:VERSION" `
             --notes-file NOUVEAUTES.md
