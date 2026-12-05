@@ -1,0 +1,552 @@
+"""Boîtes de dialogue."""
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QDialog, QDialogButtonBox,
+                               QFileDialog, QFontComboBox, QFormLayout, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
+                               QSpinBox, QVBoxLayout, QWidget)
+
+from .cli import URL_ESP32, URL_ESP8266
+from . import theme as themes
+from .project import nom_valide
+
+
+def _boutons(dlg, valider_fn=None):
+    b = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    b.accepted.connect(valider_fn or dlg.accept)
+    b.rejected.connect(dlg.reject)
+    return b
+
+
+class DialogueNom(QDialog):
+    """Saisie d'un nom validé (projet ou en-tête)."""
+
+    def __init__(self, titre, etiquette, parent=None, entete=False):
+        super().__init__(parent)
+        self.setWindowTitle(titre)
+        self.nom = QLineEdit()
+        self.erreur = QLabel(styleSheet="color:#ef4444")
+        f = QFormLayout(self)
+        f.addRow(etiquette, self.nom)
+        self.desc = None
+        self.avec_cpp = self.dans_src = None
+        if entete:
+            self.avec_cpp = QCheckBox("Créer aussi le fichier .cpp associé", checked=True)
+            self.dans_src = QCheckBox("Placer dans le dossier src/")
+            f.addRow(self.avec_cpp)
+            f.addRow(self.dans_src)
+        else:
+            self.desc = QLineEdit()
+            f.addRow("Description :", self.desc)
+        f.addRow(self.erreur)
+        f.addRow(_boutons(self, self._valider))
+        self.nom.textChanged.connect(lambda: self.erreur.clear())
+
+    def _valider(self):
+        if not nom_valide(self.nom.text().strip()):
+            self.erreur.setText("Lettres, chiffres et _ uniquement ; commence par une lettre.")
+            return
+        self.accept()
+
+
+class DialogueParametres(QDialog):
+    def __init__(self, reglages, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Paramètres")
+        self.setMinimumWidth(560)
+        self.r = reglages
+        self.cli = QLineEdit(reglages.value("cli", ""))
+        self.racine = QLineEdit(reglages.value("racine", ""))
+        self.urls = QPlainTextEdit("\n".join(reglages.value("urls", []) or []))
+        self.urls.setFixedHeight(70)
+
+        def ligne(champ, fn):
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(champ, 1)
+            b = QPushButton("…")
+            b.clicked.connect(fn)
+            h.addWidget(b)
+            return w
+
+        def choisir_cli():
+            f, _ = QFileDialog.getOpenFileName(self, "arduino-cli", "", "arduino-cli (arduino-cli*)")
+            if f:
+                self.cli.setText(f)
+
+        def choisir_racine():
+            d = QFileDialog.getExistingDirectory(self, "Dossier des projets")
+            if d:
+                self.racine.setText(d)
+
+        def ajouter_esp():
+            actuelles = self.urls.toPlainText().split()
+            for u in (URL_ESP32, URL_ESP8266):
+                if u not in actuelles:
+                    actuelles.append(u)
+            self.urls.setPlainText("\n".join(actuelles))
+
+        btn_esp = QPushButton("Ajouter ESP32 / ESP8266 (index officiels)")
+        btn_esp.clicked.connect(ajouter_esp)
+        f = QFormLayout(self)
+        f.addRow("arduino-cli :", ligne(self.cli, choisir_cli))
+        f.addRow(QLabel("<small>Vide = recherche automatique dans le PATH "
+                        "(installation : <code>winget install ArduinoSA.CLI</code>)</small>"))
+        f.addRow("Dossier des projets :", ligne(self.racine, choisir_racine))
+        f.addRow(QLabel("<small>Astuce iPhone : choisis un dossier dans iCloud Drive pour voir "
+                        "tes projets dans l'app Fichiers.</small>"))
+        f.addRow("URLs de cartes\nsupplémentaires :", self.urls)
+        f.addRow("", btn_esp)
+        from .assistant import lire_cle
+        self.cle = QLineEdit(echoMode=QLineEdit.EchoMode.Password,
+                             placeholderText="clé enregistrée ✓" if lire_cle() else "sk-ant-…")
+        f.addRow("Clé API Anthropic :", self.cle)
+        f.addRow(QLabel("<small>Pour l'assistant Claude. Créée sur console.anthropic.com ; stockée dans le "
+                        "Gestionnaire d'identifiants de Windows, jamais en clair.</small>", wordWrap=True))
+        f.addRow(_boutons(self, self._ok))
+
+    def _ok(self):
+        self.r.setValue("cli", self.cli.text().strip())
+        self.r.setValue("racine", self.racine.text().strip())
+        self.r.setValue("urls", [u for u in self.urls.toPlainText().split() if u.startswith("https://")])
+        if self.cle.text().strip():
+            from .assistant import ecrire_cle
+            if not ecrire_cle(self.cle.text().strip()):
+                QMessageBox.information(self, "Clé API", "Le coffre d'identifiants est indisponible : "
+                                        "la clé est gardée seulement jusqu'à la fermeture de l'appli.")
+        self.accept()
+
+
+class DialogueTeleversement(QDialog):
+    """Récapitulatif + vérifications avant d'écrire dans la carte."""
+
+    def __init__(self, projet, fqbn, nom_carte, port, alerte="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Confirmer le téléversement")
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel(f"<b>Projet :</b> {projet}<br><b>Carte :</b> {nom_carte} "
+                           f"<code>({fqbn})</code><br><b>Port :</b> {port}"))
+        if alerte:
+            a = QLabel(alerte, wordWrap=True)
+            a.setStyleSheet("background:#7f1d1d;color:white;padding:8px;border-radius:4px")
+            v.addWidget(a)
+        self.cases = [
+            QCheckBox("Le câblage est vérifié (pas de court-circuit, polarités respectées)"),
+            QCheckBox("Aucune broche n'est reliée à une tension supérieure à celle de la carte (5 V ou 3,3 V)"),
+            QCheckBox("L'alimentation externe éventuelle est adaptée et les moteurs/charges sont sécurisés"),
+        ]
+        if alerte:
+            self.cases.append(QCheckBox("Je confirme vouloir téléverser malgré cette différence"))
+        for c in self.cases:
+            v.addWidget(c)
+            c.toggled.connect(self._maj)
+        self.memoriser = QCheckBox("Même montage : ne plus demander pour ce projet jusqu'à la fermeture")
+        if not alerte:
+            v.addWidget(self.memoriser)
+        self.boutons = _boutons(self)
+        self.boutons.button(QDialogButtonBox.StandardButton.Ok).setText("Téléverser")
+        v.addWidget(self.boutons)
+        self._maj()
+
+    def _maj(self):
+        self.boutons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(
+            all(c.isChecked() for c in self.cases))
+
+
+def apercu_theme(t: dict, l=168, h=104) -> QPixmap:
+    """Miniature d'un thème : barre, panneau latéral, code coloré, bouton d'accent."""
+    pm = QPixmap(l, h)
+    pm.fill(QColor(t["fond"]))
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(t["bordure"]))
+    p.drawRect(0, 18, l, 1)
+    p.setBrush(QColor(t["accent"]))
+    p.drawRoundedRect(l - 40, 5, 32, 9, 4, 4)
+    for i, w in enumerate((22, 30, 18)):
+        p.setBrush(QColor(t["texte3"]))
+        p.drawRoundedRect(8, 28 + i * 12, w, 5, 2, 2)
+    p.setBrush(QColor(t["editeur"]))
+    p.drawRect(44, 19, l - 44, h - 19)
+    lignes = [[("mot", 18), ("arduino", 26)], [("prepro", 30), ("chaine", 34)],
+              [("mot", 14), ("texte", 22), ("nombre", 10)], [("comment", 50)],
+              [("arduino", 24), ("chaine", 28)], [("mot", 20), ("texte", 30)]]
+    for i, ligne in enumerate(lignes):
+        x = 56 + (10 if i in (2, 4) else 0)
+        for cle, w in ligne:
+            p.setBrush(QColor(t[cle]))
+            p.drawRoundedRect(x, 28 + i * 12, w, 5, 2, 2)
+            x += w + 5
+    p.end()
+    return pm
+
+
+class DialogueApparence(QDialog):
+    """Thème, explorateur et police, appliqués en direct (Annuler = retour à l'état initial)."""
+
+    def __init__(self, reglages, appliquer_fn, design_actuel, parent=None):
+        super().__init__(parent)
+        from .explorer import DESIGNS
+        self.setWindowTitle("Apparence")
+        self.r = reglages
+        self.appliquer_fn = appliquer_fn
+        self.initial = (themes.nom_theme(reglages.value("theme", themes.DEFAUT)),
+                        int(reglages.value("police", 11)), reglages.value("police_famille", ""), design_actuel)
+
+        self.liste = QListWidget(viewMode=QListWidget.ViewMode.IconMode, movement=QListWidget.Movement.Static,
+                                 resizeMode=QListWidget.ResizeMode.Adjust, spacing=10)
+        self.liste.setIconSize(QSize(168, 104))
+        self.liste.setFixedHeight(316)
+        self.liste.setMinimumWidth(640)
+        self._remplir(self.initial[0])
+
+        b_perso = QPushButton("Personnaliser les couleurs…")
+        b_perso.clicked.connect(self._personnaliser)
+        self.b_suppr = QPushButton("Supprimer ce thème")
+        self.b_suppr.clicked.connect(self._supprimer)
+        ligne = QHBoxLayout()
+        ligne.addWidget(b_perso)
+        ligne.addWidget(self.b_suppr)
+        ligne.addStretch()
+
+        # designs de l'explorateur
+        self.designs = QButtonGroup(self)
+        grille = QHBoxLayout()
+        for cle, (nom, desc) in DESIGNS.items():
+            rb = QRadioButton(nom)
+            rb.setToolTip(desc)
+            rb.setChecked(cle == design_actuel)
+            rb.setProperty("cle", cle)
+            self.designs.addButton(rb)
+            bloc = QVBoxLayout()
+            bloc.addWidget(rb)
+            bloc.addWidget(QLabel(desc, objectName="discret", wordWrap=True))
+            grille.addLayout(bloc, 1)
+        self.designs.buttonToggled.connect(lambda *_: self._apercu())
+
+        self.police = QFontComboBox(fontFilters=QFontComboBox.FontFilter.MonospacedFonts)
+        self.police.setCurrentFont(QFont(self.initial[2]) if self.initial[2]
+                                   else QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.taille = QSpinBox(minimum=7, maximum=32, value=self.initial[1], suffix=" pt")
+        f = QFormLayout()
+        f.addRow("Police du code :", self.police)
+        f.addRow("Taille :", self.taille)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(10)
+        v.addWidget(QLabel("THÈME", objectName="section"))
+        v.addWidget(self.liste)
+        v.addLayout(ligne)
+        v.addSpacing(8)
+        v.addWidget(QLabel("EXPLORATEUR DE PROJET", objectName="section"))
+        v.addLayout(grille)
+        v.addSpacing(8)
+        v.addWidget(QLabel("ÉDITEUR", objectName="section"))
+        v.addLayout(f)
+        v.addWidget(_boutons(self))
+
+        self.liste.currentItemChanged.connect(lambda *_: self._apercu())
+        self.police.currentFontChanged.connect(lambda *_: self._apercu())
+        self.taille.valueChanged.connect(lambda *_: self._apercu())
+        self._maj_boutons()
+
+    def _remplir(self, selection):
+        self.liste.blockSignals(True)
+        self.liste.clear()
+        for cle, t in themes.tous().items():
+            genre = "perso" if cle.startswith("perso_") else ("sombre" if t["sombre"] else "clair")
+            it = QListWidgetItem(QIcon(apercu_theme(t)), f"{t['titre']}  ·  {genre}")
+            it.setData(Qt.ItemDataRole.UserRole, cle)
+            it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter)
+            self.liste.addItem(it)
+            if cle == selection:
+                self.liste.setCurrentItem(it)
+        self.liste.blockSignals(False)
+
+    def _cle(self):
+        it = self.liste.currentItem()
+        return it.data(Qt.ItemDataRole.UserRole) if it else self.initial[0]
+
+    def _valeurs(self, cle=None):
+        b = self.designs.checkedButton()
+        return (cle or self._cle(), self.taille.value(), self.police.currentFont().family(),
+                b.property("cle") if b else self.initial[3])
+
+    def _maj_boutons(self):
+        self.b_suppr.setEnabled(self._cle().startswith("perso_"))
+
+    def _apercu(self):
+        self._maj_boutons()
+        self.appliquer_fn(*self._valeurs())
+
+    def _personnaliser(self):
+        d = DialogueCouleurs(self._cle(), lambda cle: self.appliquer_fn(*self._valeurs(cle)), self)
+        if d.exec():
+            self._remplir(d.cle)
+        self._apercu()
+
+    def _supprimer(self):
+        cle = self._cle()
+        if QMessageBox.question(self, "Supprimer", f"Supprimer le thème « {themes.get(cle)['titre']} » ?") \
+                == QMessageBox.StandardButton.Yes:
+            themes.supprimer_perso(cle)
+            self._remplir(themes.DEFAUT)
+            self._apercu()
+
+    def reject(self):
+        self.appliquer_fn(*self.initial)
+        super().reject()
+
+
+class DialogueCouleurs(QDialog):
+    """Éditeur de thème : chaque couleur est réglable, avec aperçu en direct."""
+
+    ACCENTS = ["#2dd4bf", "#8b9cff", "#f472b6", "#fb923c", "#facc15", "#4ade80", "#38bdf8", "#c4572b", "#00979d"]
+
+    def __init__(self, base, apercu_fn, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Personnaliser les couleurs")
+        self.apercu_fn = apercu_fn
+        self.cle = base if base.startswith("perso_") else None  # modifier un perso, ou en créer un
+        self.t = dict(themes.get(base))
+        if not self.cle:
+            self.t["titre"] = f"{self.t['titre']} perso"
+        self.boutons_c: dict[str, QPushButton] = {}
+
+        self.nom = QLineEdit(self.t["titre"], maxLength=40)
+        self.sombre = QCheckBox("Thème sombre", checked=self.t["sombre"])
+        self.sombre.toggled.connect(lambda v: self._modifier("sombre", v))
+        haut = QFormLayout()
+        haut.addRow("Nom :", self.nom)
+        haut.addRow("", self.sombre)
+
+        # accents rapides
+        rapides = QHBoxLayout()
+        rapides.addWidget(QLabel("Accent rapide :"))
+        for c in self.ACCENTS:
+            b = QPushButton(objectName="pastille", fixedSize=QSize(24, 24), toolTip=c)
+            b.setStyleSheet(f"background:{c}; border:2px solid transparent;")
+            b.clicked.connect(lambda _=False, c=c: self._accent_rapide(c))
+            rapides.addWidget(b)
+        rapides.addStretch()
+
+        # toutes les couleurs, par groupe
+        contenu = QWidget()
+        cv = QVBoxLayout(contenu)
+        cv.setContentsMargins(0, 0, 8, 0)
+        for titre, groupe in themes.GROUPES:
+            cv.addWidget(QLabel(titre.upper(), objectName="section"))
+            grille = QGridLayout()
+            grille.setHorizontalSpacing(14)
+            for i, (cle, nom) in enumerate(groupe):
+                b = QPushButton(objectName="pastille", fixedSize=QSize(44, 22))
+                b.clicked.connect(lambda _=False, k=cle, n=nom: self._choisir(k, n))
+                self.boutons_c[cle] = b
+                grille.addWidget(b, i // 2, (i % 2) * 2)
+                grille.addWidget(QLabel(nom), i // 2, (i % 2) * 2 + 1)
+            grille.setColumnStretch(1, 1)
+            grille.setColumnStretch(3, 1)
+            cv.addLayout(grille)
+            cv.addSpacing(6)
+        defil = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        defil.setWidget(contenu)
+        defil.setMinimumSize(560, 380)
+
+        b_imp = QPushButton("Importer…")
+        b_imp.clicked.connect(self._importer)
+        b_exp = QPushButton("Exporter…")
+        b_exp.clicked.connect(self._exporter)
+        bas = QHBoxLayout()
+        bas.addWidget(b_imp)
+        bas.addWidget(b_exp)
+        bas.addStretch()
+        ok = _boutons(self, self._enregistrer)
+        ok.button(QDialogButtonBox.StandardButton.Ok).setText("Enregistrer le thème")
+        bas.addWidget(ok)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 16, 20, 16)
+        v.addLayout(haut)
+        v.addLayout(rapides)
+        v.addWidget(defil, 1)
+        v.addLayout(bas)
+        self._maj_pastilles()
+        self.apercu_fn(themes.apercu(self.t))
+
+    def _maj_pastilles(self):
+        for cle, b in self.boutons_c.items():
+            b.setStyleSheet(f"background:{self.t[cle]}; border:1px solid {self.t['texte3']};")
+            b.setToolTip(self.t[cle])
+
+    def _modifier(self, cle, valeur):
+        self.t[cle] = valeur
+        self._maj_pastilles()
+        self.apercu_fn(themes.apercu(self.t))
+
+    def _choisir(self, cle, nom):
+        c = QColorDialog.getColor(QColor(self.t[cle]), self, nom)
+        if c.isValid():
+            self._modifier(cle, c.name())
+
+    def _accent_rapide(self, c):
+        self.t["badge_ino"] = c
+        self._modifier("accent", c)
+
+    def _importer(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Importer un thème", "", "Thème (*.json)")
+        if not f:
+            return
+        try:
+            data = json.loads(Path(f).read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError
+        except (OSError, ValueError):
+            QMessageBox.warning(self, "Importer", "Ce fichier n'est pas un thème valide.")
+            return
+        self.t = themes.nettoyer(data, self.t)  # seules les couleurs valides sont reprises
+        self.nom.setText(self.t["titre"])
+        self.sombre.setChecked(self.t["sombre"])
+        self._modifier("titre", self.t["titre"])
+
+    def _exporter(self):
+        f, _ = QFileDialog.getSaveFileName(self, "Exporter le thème", f"{self.nom.text() or 'theme'}.json",
+                                           "Thème (*.json)")
+        if f:
+            data = {"titre": self.nom.text(), "sombre": self.t["sombre"], **{k: self.t[k] for k in themes.CLES}}
+            Path(f).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def _enregistrer(self):
+        self.t["titre"] = self.nom.text().strip() or "Perso"
+        self.cle = themes.sauver_perso(self.t, self.cle)
+        self.accept()
+
+
+def qr_pixmap(texte: str, taille=220, fond="#ffffff", encre="#000000") -> QPixmap | None:
+    try:
+        import qrcode
+    except ImportError:
+        return None
+    q = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    q.add_data(texte)
+    q.make(fit=True)
+    m = q.get_matrix()
+    pm = QPixmap(taille, taille)
+    pm.fill(QColor(fond))
+    p = QPainter(pm)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(encre))
+    case = taille / len(m)
+    for y, ligne in enumerate(m):
+        for x, plein in enumerate(ligne):
+            if plein:
+                p.drawRect(int(x * case), int(y * case), int((x + 1) * case) - int(x * case),
+                           int((y + 1) * case) - int(y * case))
+    p.end()
+    return pm
+
+
+class DialogueIphone(QDialog):
+    """Installer l'app ArduForge sur l'écran d'accueil de l'iPhone."""
+
+    def __init__(self, partage, reglages, activer_fn, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("App iPhone")
+        self.partage, self.r, self.activer_fn = partage, reglages, activer_fn
+
+        self.etat = QLabel()
+        self.b_activer = QPushButton()
+        self.b_activer.clicked.connect(self._basculer)
+        self.auto = QCheckBox("Démarrer automatiquement avec ArduForge Studio",
+                              checked=reglages.value("partage_auto", False, type=bool))
+        self.auto.toggled.connect(lambda v: reglages.setValue("partage_auto", v))
+        self.par_nom = QCheckBox("Utiliser le nom du PC (.local) plutôt que l'adresse IP",
+                                 checked=reglages.value("partage_nom", False, type=bool))
+        self.par_nom.toggled.connect(lambda v: (reglages.setValue("partage_nom", v), self._maj()))
+
+        self.qr = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.qr.setFixedSize(236, 236)
+        self.lien = QLabel(objectName="discret", wordWrap=True,
+                           textInteractionFlags=Qt.TextInteractionFlag.TextSelectableByMouse)
+        b_copier = QPushButton("Copier le lien")
+        b_copier.clicked.connect(lambda: QApplication.clipboard().setText(self.partage.url(self.par_nom.isChecked())))
+        b_revoquer = QPushButton("Nouveau lien (révoque l'ancien)")
+        b_revoquer.clicked.connect(self._revoquer)
+
+        etapes = QLabel(
+            "<b>Installer l'app (une seule fois)</b><ol style='margin-left:-20px'>"
+            "<li>iPhone sur le même Wi-Fi que ce PC</li>"
+            "<li>Scanne le QR code avec l'appareil photo, ouvre dans <b>Safari</b></li>"
+            "<li>Touche <b>Partager</b> (carré avec flèche) → <b>Sur l'écran d'accueil</b> → Ajouter</li></ol>"
+            "L'icône <b>ArduForge</b> ouvre ensuite tes projets en plein écran, en un clic.", wordWrap=True)
+        conseils = QLabel(
+            "• L'app lit les projets en direct : ce PC doit être allumé, avec ArduForge ouvert.<br>"
+            "• Pour que l'icône marche toujours, réserve une IP fixe à ce PC dans ta box "
+            "(ou coche l'option .local).<br>"
+            "• Hors de chez toi : installe Tailscale (gratuit) sur le PC et l'iPhone, puis utilise "
+            "l'adresse Tailscale du PC.<br>"
+            "• Lecture seule : rien ne peut être modifié ni téléversé depuis l'iPhone.",
+            objectName="discret", wordWrap=True)
+
+        gauche = QVBoxLayout()
+        gauche.addWidget(self.qr)
+        gauche.addWidget(self.lien)
+        gauche.addWidget(b_copier)
+        gauche.addStretch()
+        droite = QVBoxLayout()
+        ligne = QHBoxLayout()
+        ligne.addWidget(self.etat, 1)
+        ligne.addWidget(self.b_activer)
+        droite.addLayout(ligne)
+        droite.addWidget(self.auto)
+        droite.addWidget(self.par_nom)
+        droite.addSpacing(8)
+        droite.addWidget(etapes)
+        droite.addSpacing(6)
+        droite.addWidget(conseils)
+        droite.addStretch()
+        droite.addWidget(b_revoquer, 0, Qt.AlignmentFlag.AlignLeft)
+        h = QHBoxLayout()
+        h.addLayout(gauche)
+        h.addSpacing(16)
+        h.addLayout(droite, 1)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.addLayout(h)
+        fermer = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        fermer.rejected.connect(self.reject)
+        v.addWidget(fermer)
+        self.setMinimumWidth(720)
+        self._maj()
+
+    def _maj(self):
+        actif = self.partage.actif
+        t = themes.get(self.r.value("theme"))
+        self.etat.setText(f"<b style='color:{t['succes'] if actif else t['texte2']}'>"
+                          f"{'● App iPhone active' if actif else '○ App iPhone désactivée'}</b>")
+        self.b_activer.setText("Désactiver" if actif else "Activer")
+        url = self.partage.url(self.par_nom.isChecked())
+        pm = qr_pixmap(url) if actif else None
+        if pm:
+            self.qr.setPixmap(pm)
+        else:
+            self.qr.setText("Active l'app pour afficher le QR code" if not actif
+                            else "Module qrcode manquant :\npip install qrcode")
+        self.lien.setText(url if actif else "")
+
+    def _basculer(self):
+        self.activer_fn(not self.partage.actif)
+        self._maj()
+
+    def _revoquer(self):
+        if QMessageBox.question(self, "Nouveau lien", "L'ancien lien et l'icône déjà installée ne marcheront plus. "
+                                "Il faudra rescanner le QR code. Continuer ?") == QMessageBox.StandardButton.Yes:
+            self.partage.jeton = self.partage.nouveau_jeton()
+            self.r.setValue("partage_jeton", self.partage.jeton)
+            self._maj()

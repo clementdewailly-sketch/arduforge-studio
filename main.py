@@ -1,0 +1,34 @@
+"""ArduForge Studio — point d'entrée."""
+import sys
+
+from PySide6.QtCore import QLibraryInfo, QLocale, QTimer, QTranslator
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication
+
+from forge.main_window import FenetrePrincipale
+from forge.mise_a_jour import dossier_ressources
+
+
+def auto_test(app):
+    """Vérification utilisée par la construction automatique de l'installateur."""
+    import anthropic, keyring, qrcode  # noqa: F401  (modules embarqués dans l'.exe)
+    QTimer.singleShot(3000, app.quit)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("ArduForge Studio")
+    app.setOrganizationName("ArduForge")
+    traduction = QTranslator(app)  # boutons standard de Qt en français (Annuler, Oui…)
+    if traduction.load(QLocale("fr_FR"), "qtbase", "_", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        app.installTranslator(traduction)
+    app.setWindowIcon(QIcon(str(dossier_ressources() / "arduforge.ico")))
+    if "--auto-test" in sys.argv:
+        auto_test(app)
+    fenetre = FenetrePrincipale()
+    fenetre.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1012 @@
+"""Fenêtre principale : panneaux déplaçables, éditeur à onglets, compilation et téléversement."""
+import datetime
+import re
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFontDatabase, QKeySequence, QTextCharFormat
+from PySide6.QtSerialPort import QSerialPortInfo
+from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget, QFrame, QHBoxLayout,
+                               QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QPushButton, QVBoxLayout, QWidget)
+
+from . import __version__, theme
+from . import mise_a_jour as maj
+from .assistant import DialogueDiff, PanneauAssistant
+from .cli import ArduinoCli, trouver_cli
+from .dialogs import (DialogueApparence, DialogueIphone, DialogueNom, DialogueParametres,
+                      DialogueTeleversement)
+from .editor import EditeurCode
+from .explorer import BarreContexte, Explorateur, ZoneOnglets, fichier_associe, icone_badge
+from .raccourcis import PanneauRaccourcis
+from .project import ErreurProjet, Projet, lister_projets, nom_valide
+from .serial_monitor import MoniteurSerie
+from .share_server import ServeurPartage
+
+RE_ERREUR = re.compile(r"((?:[A-Za-z]:)?[^:\n]+\.(?:ino|h|hpp|cpp|c)):(\d+):(?:\d+:)?\s*(error|warning|erreur)?")
+GENRES = {"err": "erreur", "info": "info", "ok": "succes"}  # type de message -> couleur du thème
+
+
+class Console(QPlainTextEdit):
+    """Sortie de compilation ; double-clic sur une erreur = aller à la ligne."""
+
+    def __init__(self, aller_fn):
+        super().__init__(readOnly=True)
+        self.aller_fn = aller_fn
+        self.couleurs = theme.get(theme.DEFAUT)
+        self.setMaximumBlockCount(10000)
+        self.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+
+    def ecrire(self, texte, genre="out"):
+        fmt = QTextCharFormat()
+        if genre in GENRES:
+            fmt.setForeground(QColor(self.couleurs[GENRES[genre]]))
+        c = self.textCursor()
+        c.movePosition(c.MoveOperation.End)
+        c.insertText(texte if texte.endswith("\n") else texte + "\n", fmt)
+        self.ensureCursorVisible()
+
+    def mouseDoubleClickEvent(self, e):
+        ligne = self.cursorForPosition(e.position().toPoint()).block().text()
+        m = RE_ERREUR.search(ligne)
+        if m:
+            self.aller_fn(Path(m.group(1).strip()), int(m.group(2)))
+        else:
+            super().mouseDoubleClickEvent(e)
+
+
+class FenetrePrincipale(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("ArduForge Studio")
+        self.resize(1300, 820)
+        self.r = QSettings("ArduForge", "ArduForge")
+        if not self.r.value("racine"):
+            self.r.setValue("racine", str(Path.home() / "Documents" / "ArduForge"))
+        Path(self.racine).mkdir(parents=True, exist_ok=True)
+
+        self.projet: Projet | None = None
+        self.cartes: list[dict] = []
+        self.ports: list[dict] = []
+        self.ports_systeme: set[str] = set()
+        self.checklist_ok: set[str] = set()
+
+        self.cli = ArduinoCli(lambda: trouver_cli(self.r.value("cli", "")),
+                              lambda: self.r.value("urls", []) or [], self)
+        if not self.r.value("partage_jeton"):  # lien stable : l'icône iPhone reste valable
+            self.r.setValue("partage_jeton", ServeurPartage.nouveau_jeton())
+        self.partage = ServeurPartage(lambda: self.racine, self.r.value("partage_jeton"))
+
+        self._construire_interface()
+        self._construire_actions()
+        self.cli.sortie.connect(self.console.ecrire)
+        self.cli.occupe.connect(self._maj_occupe)
+
+        self.etat_defaut = self.saveState()
+        if self.r.value("geometrie"):
+            self.restoreGeometry(self.r.value("geometrie"))
+        if self.r.value("disposition"):
+            self.restoreState(self.r.value("disposition"))
+        theme.charger_perso()
+        self.appliquer_apparence(self.r.value("theme", theme.DEFAUT), int(self.r.value("police", 11)),
+                                 self.r.value("police_famille", ""), self.r.value("explorateur", "structure"))
+
+        self.rafraichir_projets()
+        if self.r.value("dernier_projet"):
+            self.ouvrir_projet(Path(self.racine) / self.r.value("dernier_projet"))
+
+        # détection automatique des branchements / débranchements
+        self.minuteur_ports = QTimer(self, interval=2000, timeout=self._surveiller_ports)
+        self.minuteur_ports.start()
+        QTimer.singleShot(300, self._demarrage)
+        maj.nettoyer_anciens()
+        QTimer.singleShot(4000, lambda: self.verifier_maj(silencieux=True))
+        if self.r.value("partage_auto", False, type=bool):
+            self.activer_partage(True)
+
+    @property
+    def racine(self) -> str:
+        return self.r.value("racine")
+
+    # ======================================================================
+    # Interface
+    # ======================================================================
+    def _dock(self, titre, nom, widget, zone):
+        d = QDockWidget(titre, self)
+        d.setObjectName(nom)  # nécessaire pour mémoriser la disposition
+        d.setWidget(widget)
+        self.addDockWidget(zone, d)
+        return d
+
+    def _construire_interface(self):
+        self.setDockNestingEnabled(True)
+        # colonnes latérales sur toute la hauteur ; la sortie reste sous l'éditeur
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.contexte = BarreContexte()
+        self.contexte.ouvrir.connect(self.ouvrir_fichier)
+        self.contexte.hide()
+        self.onglets = ZoneOnglets(self.contexte)
+        self._construire_bandeau()
+        self.onglets.tabCloseRequested.connect(self.fermer_onglet)
+        self.onglets.currentChanged.connect(lambda _: self._maj_contexte())
+        self.setCentralWidget(self.onglets)
+
+        # Projets
+        self.explorateur = Explorateur()
+        self.explorateur.ouvrir.connect(self.ouvrir_fichier)
+        self.explorateur.changer_projet.connect(self.ouvrir_projet)
+        self.explorateur.action.connect(self._action_explorateur)
+        self.d_projets = self._dock("Projet", "projets", self.explorateur, Qt.DockWidgetArea.LeftDockWidgetArea)
+
+        # Raccourcis de code
+        self.raccourcis = PanneauRaccourcis()
+        self.raccourcis.inserer.connect(self._inserer_raccourci)
+        self.d_raccourcis = self._dock("Raccourcis", "raccourcis", self.raccourcis,
+                                       Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.tabifyDockWidget(self.d_projets, self.d_raccourcis)
+        self.d_projets.raise_()
+
+        # Carte
+        w = QWidget()
+        v = QVBoxLayout(w)
+        self.cb_carte = QComboBox(editable=True, insertPolicy=QComboBox.InsertPolicy.NoInsert)
+        self.cb_carte.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+        self.cb_carte.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.cb_carte.activated.connect(self._carte_choisie)
+        self.cb_port = QComboBox()
+        self.cb_port.activated.connect(self._port_choisi)
+        self.lbl_detect = QLabel(wordWrap=True, objectName="discret")
+        b_actu = QPushButton("Actualiser")
+        b_actu.clicked.connect(self.detecter)
+        b_auto = QPushButton("Utiliser la carte détectée")
+        b_auto.clicked.connect(self.utiliser_detectee)
+        b_core = QPushButton("Installer le support d'une carte…")
+        b_core.clicked.connect(self.installer_core)
+        v.setContentsMargins(12, 4, 12, 12)
+        v.setSpacing(8)
+        v.addWidget(QLabel("CARTE", objectName="section"))
+        v.addWidget(self.cb_carte)
+        v.addSpacing(6)
+        v.addWidget(QLabel("PORT", objectName="section"))
+        h = QHBoxLayout()
+        h.addWidget(self.cb_port, 1)
+        h.addWidget(b_actu)
+        v.addLayout(h)
+        v.addWidget(self.lbl_detect)
+        v.addSpacing(6)
+        v.addWidget(b_auto)
+        v.addWidget(b_core)
+        v.addStretch()
+        self.d_carte = self._dock("Carte", "carte", w, Qt.DockWidgetArea.RightDockWidgetArea)
+
+        # Notes du projet (visibles depuis l'iPhone)
+        self.notes = QPlainTextEdit(placeholderText="Notes, câblage, à faire…")
+        self.notes.textChanged.connect(lambda: self.minuteur_notes.start())
+        self.minuteur_notes = QTimer(self, singleShot=True, interval=800, timeout=self._sauver_notes)
+        self.d_notes = self._dock("Notes du projet", "notes", self.notes, Qt.DockWidgetArea.RightDockWidgetArea)
+
+        # Sortie + moniteur
+        self.console = Console(self.aller_a)
+        self.d_sortie = self._dock("Sortie", "sortie", self.console, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.moniteur = MoniteurSerie()
+        self.d_moniteur = self._dock("Moniteur série", "moniteur", self.moniteur,
+                                     Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.tabifyDockWidget(self.d_sortie, self.d_moniteur)
+        self.d_sortie.raise_()
+        self.assistant = PanneauAssistant(self._contexte_assistant, self.r)
+        self.assistant.appliquer.connect(self.appliquer_proposition)
+        self.assistant.inserer.connect(self._inserer_code)
+        self.assistant.configurer.connect(self.parametres)
+        self.d_assistant = self._dock("Assistant Claude", "assistant", self.assistant,
+                                      Qt.DockWidgetArea.RightDockWidgetArea)
+        self.splitDockWidget(self.d_carte, self.d_notes, Qt.Orientation.Vertical)
+        self.tabifyDockWidget(self.d_notes, self.d_assistant)
+        self.resizeDocks([self.d_projets, self.d_carte], [300, 380], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.d_carte, self.d_notes], [280, 600], Qt.Orientation.Vertical)
+        self.resizeDocks([self.d_sortie], [190], Qt.Orientation.Vertical)
+
+        self.lbl_etat = QLabel()
+        self.statusBar().addPermanentWidget(self.lbl_etat)
+
+    def _action(self, texte, fn, raccourci=None, menu=None, checkable=False):
+        a = QAction(texte, self, checkable=checkable)
+        if raccourci:
+            a.setShortcut(QKeySequence(raccourci))
+        a.triggered.connect(fn)
+        if menu is not None:
+            menu.addAction(a)
+        return a
+
+    def _construire_actions(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&Fichier")
+        self.a_nouveau = self._action("Nouveau projet…", self.nouveau_projet, "Ctrl+Shift+N", m)
+        self.a_entete = self._action("Nouveau module (.h + .cpp)…", self.nouvel_entete, "Ctrl+Shift+H", m)
+        self._action("Nouveau fichier…", self.nouveau_fichier, None, m)
+        m.addSeparator()
+        self.a_enreg = self._action("Enregistrer", self.enregistrer, "Ctrl+S", m)
+        self._action("Tout enregistrer", self.tout_enregistrer, "Ctrl+Shift+S", m)
+        self._action("Fermer l'onglet", lambda: self.fermer_onglet(self.onglets.currentIndex()), "Ctrl+W", m)
+        self._action("Basculer .h ⇄ .cpp", self.basculer_paire, "Alt+O", m)
+        m.addSeparator()
+        self._action("Ouvrir le dossier du projet", self.ouvrir_dossier, None, m)
+        self._action("Changer de dossier des projets…", self.parametres, None, m)
+        m.addSeparator()
+        self._action("Quitter", self.close, "Ctrl+Q", m)
+
+        m = mb.addMenu("&Croquis")
+        self.a_verifier = self._action("Vérifier / Compiler", self.verifier, "Ctrl+R", m)
+        self.a_televerser = self._action("Téléverser", self.televerser, "Ctrl+U", m)
+        self.a_arreter = self._action("Arrêter", self.arreter, None, m)
+        self.a_arreter.setEnabled(False)
+        m.addSeparator()
+        self._action("Installer une bibliothèque…", self.installer_lib, None, m)
+        self._action("Sauvegarder maintenant", self.sauvegarde_manuelle, None, m)
+        self._action("Ouvrir les sauvegardes", lambda: self.ouvrir_dossier(".sauvegardes"), None, m)
+
+        m = mb.addMenu("&Affichage")
+        for d in (self.d_projets, self.d_raccourcis, self.d_carte, self.d_notes, self.d_assistant, self.d_sortie, self.d_moniteur):
+            m.addAction(d.toggleViewAction())
+        m.addSeparator()
+        self._action("Apparence…", self.apparence, "Ctrl+Shift+A", m)
+        self._action("Agrandir le texte", lambda: self.taille_police(+1), "Ctrl++", m)
+        self._action("Réduire le texte", lambda: self.taille_police(-1), "Ctrl+-", m)
+        m.addSeparator()
+        self._action("Réinitialiser la disposition", lambda: self.restoreState(self.etat_defaut), None, m)
+
+        m = mb.addMenu("&Aide")
+        self._action("Rechercher les mises à jour…", lambda: self.verifier_maj(silencieux=False), None, m)
+        self._action("À propos d'ArduForge Studio", self.a_propos, None, m)
+        m = mb.addMenu("&Outils")
+        self.a_assistant = self._action("Assistant Claude", self.montrer_assistant, "Ctrl+L", m)
+        self.a_raccourcis = self._action("Raccourcis de code", self.montrer_raccourcis, "Ctrl+J", m)
+        self._action("App iPhone…", self.app_iphone, None, m)
+        self._action("Paramètres…", self.parametres, "Ctrl+,", m)
+        aide = next(a for a in mb.actions() if a.text() == "&Aide")
+        mb.removeAction(aide)
+        mb.addAction(aide)
+
+        tb = self.addToolBar("Principale")
+        tb.setObjectName("barre")
+        tb.setMovable(True)
+        for a in (self.a_verifier, self.a_televerser, self.a_arreter, None,
+                  self.a_nouveau, self.a_entete, self.a_enreg):
+            tb.addSeparator() if a is None else tb.addAction(a)
+        tb.addSeparator()
+        tb.addAction(self.d_moniteur.toggleViewAction())
+        tb.addAction(self.a_raccourcis)
+        tb.addAction(self.a_assistant)
+        icones = {self.a_verifier: "✓   Vérifier", self.a_televerser: "↑   Téléverser",
+                  self.a_arreter: "■   Arrêter", self.a_nouveau: "＋  Projet",
+                  self.a_entete: "＋  Module", self.a_enreg: "Enregistrer",
+                  self.a_assistant: "✦  Assistant", self.a_raccourcis: "{ }  Raccourcis"}
+        for action, texte in icones.items():
+            action.setIconText(texte)
+        tb.widgetForAction(self.a_televerser).setObjectName("primaire")
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+
+    # ======================================================================
+    # Démarrage, thème
+    # ======================================================================
+    def _demarrage(self):
+        if not self.cli.disponible():
+            self.console.ecrire("arduino-cli est introuvable.\n"
+                                "→ Installe-le : winget install ArduinoSA.CLI (puis relance l'appli)\n"
+                                "→ ou indique son chemin dans Outils > Paramètres.", "err")
+            return
+        self.charger_cartes()
+
+    def appliquer_apparence(self, nom, taille, famille="", design=None):
+        nom = theme.nom_theme(nom)
+        if nom != theme.APERCU:  # un aperçu en cours d'édition n'est pas mémorisé
+            self.r.setValue("theme", nom)
+        self.r.setValue("police", taille)
+        self.r.setValue("police_famille", famille)
+        t = theme.get(nom)
+        theme.appliquer(QApplication.instance(), nom)
+        self.console.couleurs = t
+        for i, ed in enumerate(self._editeurs()):
+            ed.appliquer_theme(nom)
+            ed.changer_police(taille, famille)
+            self.onglets.setTabIcon(i, icone_badge(ed.chemin.suffix, t))
+        self.explorateur.definir_theme(t)
+        self.assistant.definir_theme(t, famille)
+        self.raccourcis.definir_theme(t, famille)
+        self.partage.definir_theme(t)
+        if design and design != self.explorateur.design:
+            self.r.setValue("explorateur", design)
+            self.explorateur.definir_design(design)
+        ed = self.onglets.currentWidget()
+        self.contexte.definir(self.projet, ed.chemin if ed else None, t)
+
+    def apparence(self):
+        DialogueApparence(self.r, self.appliquer_apparence, self.explorateur.design, self).exec()
+
+    def taille_police(self, delta):
+        t = max(7, min(32, int(self.r.value("police", 11)) + delta))
+        self.appliquer_apparence(self.r.value("theme"), t, self.r.value("police_famille", ""))
+
+    # ======================================================================
+    # Projets
+    # ======================================================================
+    def rafraichir_projets(self):
+        self.explorateur.definir(lister_projets(self.racine), self.projet)
+        ed = self.onglets.currentWidget()
+        self.explorateur.selectionner(ed.chemin if ed else None)
+
+    def _action_explorateur(self, cle, arg):
+        {"nouveau_projet": self.nouveau_projet, "nouveau_module": self.nouvel_entete,
+         "nouveau_fichier": self.nouveau_fichier, "dossier": self.ouvrir_dossier,
+         "supprimer": lambda: self.supprimer_fichier(arg)}[cle]()
+
+    def ouvrir_projet(self, chemin: Path, ouvrir_principal=True):
+        if self.projet and self.projet.chemin == Path(chemin).resolve():
+            if ouvrir_principal:
+                self.ouvrir_fichier(self.projet.fichier_principal)
+            return
+        if not self._fermer_tous_onglets():
+            self.rafraichir_projets()  # remet le sélecteur sur le projet courant
+            return
+        try:
+            self.projet = Projet(chemin)
+        except ErreurProjet as e:
+            self.console.ecrire(str(e), "err")
+            return
+        self.r.setValue("dernier_projet", self.projet.nom)
+        self.setWindowTitle(f"{self.projet.nom} — ArduForge Studio")
+        self.notes.blockSignals(True)
+        self.notes.setPlainText(self.projet.meta.get("notes", ""))
+        self.notes.blockSignals(False)
+        self._selectionner_carte(self.projet.meta.get("fqbn", ""))
+        self._remplir_ports()
+        if ouvrir_principal:
+            self.ouvrir_fichier(self.projet.fichier_principal)
+        self.rafraichir_projets()
+        self._maj_etat()
+
+    def nouveau_projet(self):
+        d = DialogueNom("Nouveau projet", "Nom du projet :", self)
+        if not d.exec():
+            return
+        try:
+            p = Projet.creer(self.racine, d.nom.text().strip(), d.desc.text().strip())
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Nouveau projet", str(e))
+            return
+        self.ouvrir_projet(p.chemin)
+
+    def nouvel_entete(self):
+        if not self._projet_requis():
+            return
+        d = DialogueNom("Nouvel en-tête", "Nom (sans .h) :", self, entete=True)
+        if not d.exec():
+            return
+        try:
+            crees = self.projet.ajouter_entete(d.nom.text().strip(), d.avec_cpp.isChecked(),
+                                               d.dans_src.isChecked())
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Nouvel en-tête", str(e))
+            return
+        self.rafraichir_projets()
+        for f in crees:
+            self.ouvrir_fichier(f)
+        inc = f'src/{crees[0].name}' if d.dans_src.isChecked() else crees[0].name
+        self.console.ecrire(f'Ajoute #include "{inc}" dans {self.projet.fichier_principal.name} pour l\'utiliser.',
+                            "info")
+
+    def nouveau_fichier(self):
+        if not self._projet_requis():
+            return
+        nom, ok = QInputDialog.getText(self, "Nouveau fichier", "Nom (ex : config.h, moteur.cpp) :")
+        if not ok or not nom.strip():
+            return
+        try:
+            f = self.projet.ajouter_fichier(nom.strip())
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Nouveau fichier", str(e))
+            return
+        self.rafraichir_projets()
+        self.ouvrir_fichier(f)
+
+    def supprimer_fichier(self, chemin: Path):
+        if QMessageBox.question(self, "Supprimer", f"Déplacer {chemin.name} dans la corbeille du projet ?\n"
+                                "(récupérable dans le dossier .corbeille)") != QMessageBox.StandardButton.Yes:
+            return
+        for i, ed in enumerate(self._editeurs()):
+            if ed.chemin == chemin:
+                self.onglets.removeTab(i)
+                break
+        try:
+            self.projet.supprimer_fichier(chemin)
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Supprimer", str(e))
+        self.rafraichir_projets()
+
+    def _sauver_notes(self):
+        if self.projet:
+            self.projet.meta["notes"] = self.notes.toPlainText()
+            self.projet.sauver_meta()
+
+    def ouvrir_dossier(self, sous=""):
+        if self._projet_requis():
+            d = self.projet.chemin / sous
+            d.mkdir(exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
+
+    def _projet_requis(self):
+        if not self.projet:
+            QMessageBox.information(self, "Aucun projet", "Ouvre ou crée d'abord un projet.")
+            return False
+        return True
+
+    # ======================================================================
+    # Onglets / éditeurs
+    # ======================================================================
+    def _editeurs(self) -> list[EditeurCode]:
+        return [self.onglets.widget(i) for i in range(self.onglets.count())]
+
+    def ouvrir_fichier(self, chemin: Path) -> EditeurCode | None:
+        chemin = Path(chemin).resolve()
+        for i, ed in enumerate(self._editeurs()):
+            if ed.chemin == chemin:
+                self.onglets.setCurrentIndex(i)
+                return ed
+        if not chemin.is_file():
+            return None
+        ed = EditeurCode(chemin, self.r.value("theme", theme.DEFAUT), int(self.r.value("police", 11)),
+                         self.r.value("police_famille", ""))
+        i = self.onglets.addTab(ed, chemin.name)
+        self.onglets.setTabToolTip(i, str(chemin))
+        self.onglets.setTabIcon(i, icone_badge(chemin.suffix, theme.get(self.r.value("theme"))))
+        ed.modifie.connect(lambda m, e=ed: self._titre_onglet(e, m))
+        ed.raccourcis_fn = self.raccourcis.par_declencheur
+        ed.demande.connect(lambda consigne, extrait: (self.montrer_assistant(), self.assistant.demander(consigne, extrait)))
+        self.onglets.setCurrentIndex(i)
+        return ed
+
+    def _titre_onglet(self, ed, modifie):
+        i = self.onglets.indexOf(ed)
+        if i >= 0:
+            self.onglets.setTabText(i, ("● " if modifie else "") + ed.chemin.name)
+        self.explorateur.definir_modifies({str(e.chemin) for e in self._editeurs() if e.est_modifie})
+
+    def _maj_contexte(self):
+        ed = self.onglets.currentWidget()
+        self.contexte.definir(self.projet, ed.chemin if ed else None, theme.get(self.r.value("theme")))
+        self.explorateur.selectionner(ed.chemin if ed else None)
+
+    def basculer_paire(self):
+        ed = self.onglets.currentWidget()
+        paire = fichier_associe(ed.chemin) if ed else None
+        if paire:
+            self.ouvrir_fichier(paire)
+
+    def enregistrer(self):
+        ed = self.onglets.currentWidget()
+        if ed:
+            ed.enregistrer()
+
+    def tout_enregistrer(self) -> bool:
+        return all(ed.enregistrer() for ed in self._editeurs() if ed.est_modifie)
+
+    def fermer_onglet(self, i) -> bool:
+        ed = self.onglets.widget(i)
+        if ed is None:
+            return True
+        if ed.est_modifie:
+            rep = QMessageBox.question(
+                self, "Fichier modifié", f"Enregistrer {ed.chemin.name} avant de fermer ?",
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel)
+            if rep == QMessageBox.StandardButton.Cancel:
+                return False
+            if rep == QMessageBox.StandardButton.Save and not ed.enregistrer():
+                return False
+        self.onglets.removeTab(i)
+        ed.deleteLater()
+        return True
+
+    def _fermer_tous_onglets(self) -> bool:
+        while self.onglets.count():
+            if not self.fermer_onglet(0):
+                return False
+        return True
+
+    def aller_a(self, chemin: Path, ligne: int):
+        if not self.projet:
+            return
+        if not chemin.is_absolute():
+            chemin = self.projet.chemin / chemin
+        try:
+            chemin = self.projet.chemin_sur(str(chemin.resolve().relative_to(self.projet.chemin)))
+        except (ValueError, ErreurProjet):
+            return  # erreur dans une bibliothèque externe : on n'ouvre pas
+        ed = self.ouvrir_fichier(chemin)
+        if ed:
+            ed.aller_ligne(ligne)
+
+    # ======================================================================
+    # Cartes et ports
+    # ======================================================================
+    def charger_cartes(self):
+        def fin(cartes):
+            self.cartes = cartes
+            self.cb_carte.clear()
+            for c in cartes:
+                self.cb_carte.addItem(f"{c['name']}  ({c['fqbn']})", c["fqbn"])
+            if not cartes:
+                self.lbl_detect.setText("Aucun support de carte installé. "
+                                        "Clique sur « Installer le support d'une carte… » (ex : arduino:avr).")
+            if self.projet:
+                self._selectionner_carte(self.projet.meta.get("fqbn", ""))
+            self.detecter()
+        self.cli.lister_cartes(fin)
+
+    def _selectionner_carte(self, fqbn):
+        i = self.cb_carte.findData(fqbn) if fqbn else -1
+        self.cb_carte.setCurrentIndex(i)
+        if i < 0 and fqbn:
+            self.cb_carte.setEditText(fqbn)
+        self._maj_etat()
+
+    def _carte_choisie(self, _i):
+        if self.projet:
+            self.projet.meta["fqbn"] = self.cb_carte.currentData() or ""
+            self.projet.sauver_meta()
+        self._maj_etat()
+
+    def _port_choisi(self, _i):
+        port = self.cb_port.currentData() or ""
+        self.moniteur.definir_port(port)
+        if self.projet:
+            self.projet.meta["port"] = port
+            self.projet.sauver_meta()
+        self._maj_detection()
+        self._maj_etat()
+
+    def detecter(self):
+        if self.cli.est_occupe:
+            return
+        self.cli.lister_ports(self._ports_recus)
+
+    def _ports_recus(self, ports):
+        self.ports = [p for p in ports if p["protocole"] == "serial"]
+        self._remplir_ports()
+
+    def _remplir_ports(self):
+        voulu = self.cb_port.currentData() or (self.projet.meta.get("port", "") if self.projet else "")
+        self.cb_port.clear()
+        for p in self.ports:
+            carte = ", ".join(c["name"] for c in p["cartes"]) or p["label"]
+            self.cb_port.addItem(f"{p['port']} — {carte}", p["port"])
+        # ports connus du système mais pas encore listés par arduino-cli
+        for nom in sorted(self.ports_systeme - {p["port"] for p in self.ports}):
+            self.cb_port.addItem(nom, nom)
+        i = self.cb_port.findData(voulu)
+        if i < 0 and self.cb_port.count() == 1:
+            i = 0
+        self.cb_port.setCurrentIndex(i)
+        self.moniteur.definir_port(self.cb_port.currentData() or "")
+        self._maj_detection()
+        self._maj_etat()
+
+    def _info_port(self, port):
+        return next((p for p in self.ports if p["port"] == port), None)
+
+    def _maj_detection(self):
+        info = self._info_port(self.cb_port.currentData())
+        if info and info["cartes"]:
+            self.lbl_detect.setText("Détectée : " + ", ".join(f"{c['name']}" for c in info["cartes"]))
+        elif info or self.cb_port.currentData():
+            self.lbl_detect.setText("Carte non identifiée (clone ou ESP ?) : choisis-la manuellement.")
+        else:
+            self.lbl_detect.setText("Aucune carte branchée.")
+
+    def utiliser_detectee(self):
+        info = self._info_port(self.cb_port.currentData())
+        if not info or not info["cartes"] or not info["cartes"][0]["fqbn"]:
+            QMessageBox.information(self, "Détection", "Aucune carte identifiée automatiquement sur ce port.")
+            return
+        fqbn = info["cartes"][0]["fqbn"]
+        if self.cb_carte.findData(fqbn) < 0:
+            core = ":".join(fqbn.split(":")[:2])
+            if QMessageBox.question(self, "Support manquant",
+                                    f"Le support « {core} » n'est pas installé. L'installer ?") \
+                    == QMessageBox.StandardButton.Yes:
+                self._installer_core(core)
+            return
+        self._selectionner_carte(fqbn)
+        self._carte_choisie(0)
+
+    def _surveiller_ports(self):
+        actuels = {p.portName() if sys.platform == "win32" else p.systemLocation()
+                   for p in QSerialPortInfo.availablePorts()}
+        if actuels != self.ports_systeme:
+            self.ports_systeme = actuels
+            if self.cli.disponible() and not self.cli.est_occupe:
+                self.detecter()
+            else:
+                self._remplir_ports()
+
+    def installer_core(self):
+        core, ok = QInputDialog.getText(
+            self, "Installer le support", "Identifiant (ex : arduino:avr, arduino:renesas_uno, "
+            "esp32:esp32, esp8266:esp8266) :", text="arduino:avr")
+        if ok and re.fullmatch(r"[\w.-]+:[\w.-]+(@[\w.-]+)?", core.strip()):
+            self._installer_core(core.strip())
+
+    def _installer_core(self, core):
+        self.d_sortie.raise_()
+        self.cli.installer_core(core, lambda ok, _: (
+            self.console.ecrire(f"Support {core} installé." if ok else f"Échec de l'installation de {core} "
+                                "(pour ESP, ajoute d'abord les URLs dans Paramètres).", "ok" if ok else "err"),
+            ok and self.charger_cartes()))
+
+    def installer_lib(self):
+        nom, ok = QInputDialog.getText(self, "Bibliothèque", "Nom exact (ex : Servo, DHT sensor library) :")
+        if ok and nom.strip():
+            self.d_sortie.raise_()
+            self.cli.installer_lib(nom.strip(), lambda ok, _: self.console.ecrire(
+                "Bibliothèque installée." if ok else "Échec de l'installation.", "ok" if ok else "err"))
+
+    # ======================================================================
+    # Compilation et téléversement
+    # ======================================================================
+    def _pret(self) -> str | None:
+        if not self._projet_requis():
+            return None
+        fqbn = self.cb_carte.currentData()
+        if not fqbn:
+            QMessageBox.warning(self, "Carte", "Choisis d'abord une carte dans le panneau « Carte ».")
+            return None
+        if not self.tout_enregistrer():
+            return None
+        return fqbn
+
+    def verifier(self, puis=None, effacer=True):
+        fqbn = self._pret()
+        if not fqbn:
+            return
+        if effacer:
+            self.console.clear()
+        self.d_sortie.raise_()
+        self.console.ecrire(f"Compilation de {self.projet.nom} pour {fqbn}…", "info")
+
+        def fin(ok, _):
+            self._noter("derniere_compilation", {"ok": ok})
+            self.console.ecrire("✔ Compilation réussie." if ok else
+                                "✘ Échec de la compilation (double-clic sur une erreur pour y aller).",
+                                "ok" if ok else "err")
+            if ok and puis:
+                puis()
+        self.cli.compiler(self.projet.chemin, fqbn, self.projet.dossier_build, fin)
+
+    def televerser(self):
+        fqbn = self._pret()
+        if not fqbn:
+            return
+        port = self.cb_port.currentData()
+        if not port:
+            QMessageBox.warning(self, "Port", "Aucun port sélectionné. Branche la carte puis « Actualiser ».")
+            return
+        if self.cli.est_occupe:
+            return
+        # nouvelle détection juste avant d'écrire, pour être sûr de la carte branchée
+        self.cli.lister_ports(lambda ports: self._confirmer_televersement(ports, fqbn, port))
+
+    def _confirmer_televersement(self, ports, fqbn, port):
+        self.ports = [p for p in ports if p["protocole"] == "serial"] or self.ports
+        if port not in {p["port"] for p in ports} | self.ports_systeme:
+            QMessageBox.warning(self, "Port", f"{port} n'est plus détecté. Vérifie le câble USB.")
+            self._remplir_ports()
+            return
+        info = self._info_port(port)
+        alerte = ""
+        if info and info["cartes"]:
+            detectees = [c["fqbn"] for c in info["cartes"] if c["fqbn"]]
+            if detectees and fqbn not in detectees:
+                alerte = (f"⚠ La carte détectée sur {port} est « {info['cartes'][0]['name']} » "
+                          f"({detectees[0]}) mais tu as choisi {fqbn}. Un programme compilé pour une "
+                          "autre carte peut échouer, ou faire fonctionner les broches de façon imprévue.")
+        nom = self.cb_carte.currentText().split("  (")[0]
+        cle = f"{self.projet.chemin}|{fqbn}|{port}"
+        if alerte or cle not in self.checklist_ok:
+            d = DialogueTeleversement(self.projet.nom, fqbn, nom, port, alerte, self)
+            if not d.exec():
+                self.console.ecrire("Téléversement annulé.", "info")
+                return
+            if d.memoriser.isChecked():
+                self.checklist_ok.add(cle)
+
+        self.console.clear()
+        reconnecter = self.moniteur.connecte and self.moniteur.port_nom == port
+        self.moniteur.fermer()  # le port doit être libre pendant l'écriture
+        try:
+            archive = self.projet.sauvegarder()
+            self.console.ecrire(f"Sauvegarde : {archive.name}", "info")
+        except OSError as e:
+            self.console.ecrire(f"Sauvegarde impossible ({e}), téléversement annulé.", "err")
+            return
+
+        def apres_compilation():
+            self.console.ecrire(f"Téléversement vers {port}… ne débranche pas la carte.", "info")
+
+            def fin(ok, _):
+                if ok:
+                    self._noter("dernier_televersement", {"carte": fqbn, "port": port})
+                self.console.ecrire("✔ Téléversement réussi et vérifié." if ok else
+                                    "✘ Échec du téléversement. Vérifie le port, le câble et la carte "
+                                    "(pour certains ESP32 : maintiens BOOT pendant l'envoi).",
+                                    "ok" if ok else "err")
+                if ok and reconnecter:
+                    QTimer.singleShot(1500, lambda: self.moniteur.btn.setChecked(True))
+            self.cli.televerser(self.projet.chemin, fqbn, port, self.projet.dossier_build, fin)
+
+        self.verifier(puis=apres_compilation, effacer=False)
+
+    def sauvegarde_manuelle(self):
+        if self._projet_requis() and self.tout_enregistrer():
+            self.console.ecrire(f"Sauvegarde : {self.projet.sauvegarder().name}", "ok")
+
+    # ======================================================================
+    # Divers
+    # ======================================================================
+    def _maj_occupe(self, occupe):
+        for a in (self.a_verifier, self.a_televerser, self.a_nouveau):
+            a.setEnabled(not occupe)
+        self.a_arreter.setEnabled(occupe)
+        self._maj_etat("En cours…" if occupe else "")
+
+    def _maj_etat(self, extra=""):
+        carte = self.cb_carte.currentText().split("  (")[0] if self.cb_carte.currentData() else ""
+        port = self.cb_port.currentData() or ""
+        self.explorateur.definir_carte("  ·  ".join(x for x in (carte or "Carte non choisie", port) if x)
+                                       if self.projet else "")
+        morceaux = [self.projet.nom if self.projet else "Aucun projet",
+                    self.cb_carte.currentData() or "carte ?", self.cb_port.currentData() or "port ?"]
+        if self.partage.actif:
+            morceaux.append("📱 app iPhone active")
+        if extra:
+            morceaux.append(extra)
+        self.lbl_etat.setText("   |   ".join(morceaux))
+
+    def _noter(self, cle, valeur):
+        """Historique affiché dans l'app iPhone."""
+        if self.projet:
+            self.projet.meta[cle] = {"date": datetime.datetime.now().isoformat(timespec="minutes"), **valeur}
+            self.projet.sauver_meta()
+
+    def activer_partage(self, actif) -> bool:
+        if not actif:
+            self.partage.arreter()
+        else:
+            try:
+                self.partage.demarrer()
+            except OSError as e:
+                self.console.ecrire(f"App iPhone : impossible de démarrer ({e}).", "err")
+        self._maj_etat()
+        return self.partage.actif
+
+    def app_iphone(self):
+        DialogueIphone(self.partage, self.r, self.activer_partage, self).exec()
+
+    # ======================================================================
+    # Assistant
+    # ======================================================================
+    def montrer_assistant(self):
+        self.d_assistant.show()
+        self.d_assistant.raise_()
+        self.assistant.saisie.setFocus()
+
+    def _contexte_assistant(self) -> dict:
+        if not self.projet:
+            return {}
+        ouverts = {ed.chemin: ed.toPlainText() for ed in self._editeurs()}
+        contenus = {}
+        for f in self.projet.fichiers():
+            rel = f.relative_to(self.projet.chemin).as_posix()
+            try:
+                contenus[rel] = ouverts.get(f) if f in ouverts else f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+        ed = self.onglets.currentWidget()
+        return {"projet": self.projet, "fqbn": self.cb_carte.currentData(),
+                "fichiers": list(contenus), "contenus": contenus,
+                "courant": ed.chemin.relative_to(self.projet.chemin).as_posix() if ed else None,
+                "console": self.console.toPlainText()[-4000:]}
+
+    def montrer_raccourcis(self):
+        self.d_raccourcis.show()
+        self.d_raccourcis.raise_()
+        self.raccourcis.focus_recherche()
+
+    def _inserer_raccourci(self, code):
+        ed = self.onglets.currentWidget()
+        if not ed:
+            QMessageBox.information(self, "Raccourcis", "Ouvre d'abord un fichier pour y insérer du code.")
+            return
+        ed.inserer_raccourci(code)
+        ed.setFocus()
+
+    def _inserer_code(self, code):
+        ed = self.onglets.currentWidget()
+        if ed:
+            ed.insertPlainText(code)
+            ed.setFocus()
+
+    def appliquer_proposition(self, rel: str, contenu: str):
+        """Applique un fichier proposé par Claude, après affichage de la différence."""
+        if not self.projet:
+            return
+        chemin_rel = Path(rel)
+        try:
+            cible = self.projet.chemin_sur(rel)
+            if (chemin_rel.suffix not in (".ino", ".h", ".hpp", ".cpp", ".c")
+                    or not nom_valide(chemin_rel.stem)
+                    or chemin_rel.parent.as_posix() not in (".", "src")):
+                raise ErreurProjet("emplacement non autorisé")
+        except ErreurProjet as e:
+            QMessageBox.warning(self, "Assistant", f"Impossible d'appliquer à « {rel} » : {str(e).rstrip('.')}.")
+            return
+        ed = next((e for e in self._editeurs() if e.chemin == cible), None)
+        ancien = ed.toPlainText() if ed else (cible.read_text(encoding="utf-8", errors="replace")
+                                              if cible.exists() else "")
+        if ancien == contenu:
+            QMessageBox.information(self, "Assistant", f"{rel} est déjà identique à la proposition.")
+            return
+        t = theme.get(self.r.value("theme"))
+        if not DialogueDiff(rel, ancien, contenu, t, self.assistant.police, self).exec():
+            return
+        try:
+            self.projet.sauvegarder()
+            if not cible.exists():
+                cible.parent.mkdir(exist_ok=True)
+                cible.write_text("", encoding="utf-8")
+                self.rafraichir_projets()
+        except OSError as e:
+            QMessageBox.warning(self, "Assistant", f"Échec : {e}")
+            return
+        ed = self.ouvrir_fichier(cible)
+        if ed:
+            ed.remplacer_tout(contenu)
+            self.console.ecrire(f"✦ Modifications appliquées à {rel} — Ctrl+Z pour annuler, Ctrl+S pour enregistrer.",
+                                "info")
+
+    def parametres(self):
+        ancienne = self.racine
+        if DialogueParametres(self.r, self).exec():
+            if not self.racine:
+                self.r.setValue("racine", ancienne)
+            Path(self.racine).mkdir(parents=True, exist_ok=True)
+            if self.racine != ancienne:
+                if self._fermer_tous_onglets():
+                    self.projet = None
+                self.rafraichir_projets()
+            if self.cli.disponible():
+                self.charger_cartes()
+            self.assistant.rendre()
+
+    def arreter(self) -> bool:
+        if not self.cli.est_occupe:
+            return True
+        if QMessageBox.warning(
+                self, "Arrêter ?", "Interrompre un téléversement peut laisser la carte avec un programme "
+                "incomplet (il suffira de téléverser à nouveau). Arrêter quand même ?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return False
+        self.cli.arreter()
+        return True
+
+    # ======================================================================
+    # Mises à jour
+    # ======================================================================
+    def _construire_bandeau(self):
+        self.bandeau = QFrame(objectName="bandeau")
+        h = QHBoxLayout(self.bandeau)
+        h.setContentsMargins(14, 6, 8, 6)
+        self.lbl_maj = QLabel()
+        self.b_notes = QPushButton("Nouveautés", objectName="lienBandeau")
+        self.b_notes.clicked.connect(self._montrer_notes)
+        self.b_installer = QPushButton("Installer et redémarrer")
+        self.b_installer.setDefault(True)
+        self.b_installer.clicked.connect(self.installer_maj)
+        b_plus_tard = QPushButton("Plus tard", objectName="lienBandeau")
+        b_plus_tard.clicked.connect(self.bandeau.hide)
+        h.addWidget(self.lbl_maj, 1)
+        for b in (self.b_notes, self.b_installer, b_plus_tard):
+            h.addWidget(b)
+        self.bandeau.hide()
+        self.onglets.layout().insertWidget(0, self.bandeau)
+        self.maj_info = None
+        self._installateur = None
+        self._verif = self._telechargement = None
+
+    def verifier_maj(self, silencieux=True):
+        if self._verif and self._verif.isRunning():
+            return
+        self._verif = maj.Verification(self)
+        self._verif.disponible.connect(self._maj_disponible)
+        if not silencieux:
+            self._verif.a_jour.connect(lambda: QMessageBox.information(
+                self, "Mises à jour", f"Tu as déjà la dernière version ({__version__})."))
+            self._verif.erreur.connect(lambda m: QMessageBox.warning(
+                self, "Mises à jour", f"Impossible de vérifier les mises à jour :\n{m}"))
+        self._verif.start()
+
+    def _maj_disponible(self, info):
+        self.maj_info = info
+        self.lbl_maj.setText(f"✨  <b>ArduForge {info['version']}</b> est disponible "
+                             f"(tu as la {__version__}).")
+        self.b_installer.setText("Installer et redémarrer" if maj.est_installee() else "Télécharger")
+        self.b_installer.setEnabled(True)
+        self.bandeau.show()
+
+    def _montrer_notes(self):
+        if self.maj_info:
+            QMessageBox.information(self, f"Nouveautés de la version {self.maj_info['version']}",
+                                    self.maj_info["notes"] or "Pas de notes pour cette version.")
+
+    def installer_maj(self):
+        if not self.maj_info:
+            return
+        if not maj.est_installee():  # lancé avec python main.py : on ouvre la page
+            QDesktopServices.openUrl(QUrl(maj.PAGE))
+            return
+        if self._installateur:
+            self.close()
+            return
+        if self.cli.est_occupe:
+            QMessageBox.information(self, "Mise à jour", "Une opération sur la carte est en cours : "
+                                    "attends qu'elle se termine avant de mettre à jour.")
+            return
+        self.b_installer.setEnabled(False)
+        self._telechargement = maj.Telechargement(self.maj_info, self)
+        self._telechargement.progression.connect(
+            lambda p: self.lbl_maj.setText(f"Téléchargement d'ArduForge {self.maj_info['version']}… {p} %"))
+        self._telechargement.erreur.connect(self._maj_erreur)
+        self._telechargement.fini.connect(self._maj_prete)
+        self._telechargement.start()
+
+    def _maj_erreur(self, msg):
+        self.lbl_maj.setText(f"⚠  Mise à jour impossible : {msg}")
+        self.b_installer.setText("Réessayer")
+        self.b_installer.setEnabled(True)
+
+    def _maj_prete(self, chemin):
+        self._installateur = chemin
+        self.lbl_maj.setText(f"✔  ArduForge {self.maj_info['version']} est prête : l'appli va se fermer, "
+                             "s'installer puis se rouvrir.")
+        self.b_installer.setText("Installer maintenant")
+        self.b_installer.setEnabled(True)
+        self.close()  # demande d'enregistrer les fichiers modifiés ; si annulé, le bandeau reste
+
+    def a_propos(self):
+        QMessageBox.about(self, "À propos", f"<b>ArduForge Studio {__version__}</b><br>"
+                          "Environnement de programmation Arduino / ESP en C++.<br><br>"
+                          f"Mises à jour : <a href='{maj.PAGE}'>{maj.DEPOT_VERSIONS}</a>")
+
+    def closeEvent(self, e):
+        if self._installateur and self.cli.est_occupe:
+            QMessageBox.information(self, "Mise à jour", "Opération en cours sur la carte : "
+                                    "la mise à jour attendra qu'elle soit terminée.")
+            e.ignore()
+            return
+        if not self.arreter() or not self._fermer_tous_onglets():
+            e.ignore()
+            return
+        self._sauver_notes()
+        self.moniteur.fermer()
+        self.cli.arreter()
+        self.assistant.arreter()
+        self.partage.arreter()
+        self.r.setValue("geometrie", self.saveGeometry())
+        self.r.setValue("disposition", self.saveState())
+        e.accept()
+        if self._installateur:
+            try:
+                maj.lancer_installation(self._installateur)
+            except (OSError, ValueError) as err:
+                QMessageBox.warning(None, "Mise à jour", f"Installation impossible : {err}")
