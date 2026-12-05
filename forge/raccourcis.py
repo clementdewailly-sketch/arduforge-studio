@@ -60,12 +60,14 @@ class DelegueRaccourci(QStyledItemDelegate):
             return
         rac = self.p.liste[i]
         selec = bool(opt.state & QStyle.StateFlag.State_Selected)
-        survol = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+        survol = self.p.survol.niveau(index)
         if selec or survol:
             fond = QColor(t["accent"])
             fond.setAlphaF(0.16)
+            voile = QColor(t["surface2"])
+            voile.setAlphaF(survol)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(fond if selec else QColor(t["surface2"]))
+            p.setBrush(fond if selec else voile)
             p.drawRoundedRect(r, 8, 8)
             if selec:
                 p.setBrush(QColor(t["accent"]))
@@ -164,8 +166,9 @@ class PanneauRaccourcis(QWidget):
         self.recherche.returnPressed.connect(self._inserer_selection)
         self.arbre = QTreeWidget(headerHidden=True, columnCount=1, rootIsDecorated=False, indentation=0,
                                  objectName="explorateur")
-        self.arbre.setMouseTracking(True)
         self.arbre.setItemDelegate(DelegueRaccourci(self))
+        from .animations import SurvolListe
+        self.survol = SurvolListe(self.arbre)
         self.arbre.currentItemChanged.connect(lambda *_: self._apercu())
         self.arbre.itemDoubleClicked.connect(lambda *_: self._inserer_selection())
         self.vue = QTextBrowser()

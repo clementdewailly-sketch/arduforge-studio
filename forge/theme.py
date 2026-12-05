@@ -192,14 +192,84 @@ def tous() -> dict:
     return {**THEMES, **{k: v for k, v in PERSO.items() if k != APERCU}}
 
 
+# --------------------------------------------------------------------------
+# Presets de couleurs par catégorie du code, indépendants du thème :
+# chacun a une teinte pour les thèmes sombres et une pour les thèmes clairs.
+# --------------------------------------------------------------------------
+PRESETS = {
+    "variable": [("bleu_ciel", "Bleu ciel", "#9cdcfe", "#001080"), ("lavande", "Lavande", "#c0caf5", "#4c4f8f"),
+                 ("neutre", "Neutre doux", "#e0e0e0", "#333333"), ("menthe", "Menthe", "#7ee0c3", "#0f766e"),
+                 ("peche", "Pêche", "#ffc6a5", "#9a4a1f"), ("rose", "Rose", "#f5a9d0", "#a3195b")],
+    "fonction": [("jaune_vscode", "Jaune VS Code", "#dcdcaa", "#795e26"), ("or", "Or", "#e0af68", "#8a6100"),
+                 ("bleu", "Bleu", "#82aaff", "#1f5fbf"), ("vert", "Vert", "#a6e3a1", "#2e7d32"),
+                 ("cyan", "Cyan", "#89ddff", "#00799e"), ("corail", "Corail", "#ff9e80", "#b33d1c")],
+    "constante": [("bleu_vif", "Bleu vif", "#4fc1ff", "#0070c1"), ("orange", "Orange", "#ffab70", "#b35900"),
+                  ("violet", "Violet", "#c792ea", "#7b30d0"), ("rouge_doux", "Rouge doux", "#ff7a85", "#c0283a"),
+                  ("jaune", "Jaune", "#ffd866", "#946c00"), ("turquoise", "Turquoise", "#2dd4bf", "#00897b")],
+    "classe": [("turquoise_vscode", "Turquoise VS Code", "#4ec9b0", "#267f99"), ("menthe", "Menthe", "#73daca", "#0f7b6c"),
+               ("ambre", "Ambre", "#ffcb6b", "#9a6700"), ("bleu", "Bleu", "#7aa2f7", "#2f5bb7"),
+               ("rose", "Rose", "#f38ba8", "#b4235a"), ("violet", "Violet", "#cba6f7", "#6f42c1")],
+    "controle": [("violet_vscode", "Violet VS Code", "#c586c0", "#af00db"), ("rose", "Rose", "#ff79c6", "#c2185b"),
+                 ("bleu", "Bleu", "#82aaff", "#1f5fbf"), ("orange", "Orange", "#ff9e64", "#b35900"),
+                 ("rouge_doux", "Rouge doux", "#f7768e", "#c0283a"), ("lavande", "Lavande", "#bb9af7", "#6f42c1")],
+    "mot": [("bleu_vscode", "Bleu VS Code", "#569cd6", "#0000ff"), ("bleu_nuit", "Bleu nuit", "#7aa2f7", "#2f5bb7"),
+            ("violet", "Violet", "#c792ea", "#7b30d0"), ("cyan", "Cyan", "#89ddff", "#00799e"),
+            ("turquoise", "Turquoise", "#4ec9b0", "#267f99"), ("corail", "Corail", "#ff9e80", "#b33d1c")],
+    "chaine": [("orange_vscode", "Orange VS Code", "#ce9178", "#a31515"), ("vert", "Vert", "#9ece6a", "#2e7d32"),
+               ("jaune", "Jaune", "#e6db74", "#946c00"), ("rose", "Rose", "#f5a9d0", "#a3195b"),
+               ("menthe", "Menthe", "#a6e3a1", "#0f766e"), ("peche", "Pêche", "#ffc6a5", "#9a4a1f")],
+    "nombre": [("vert_vscode", "Vert pâle VS Code", "#b5cea8", "#098658"), ("orange", "Orange", "#ff9e64", "#b35900"),
+               ("violet", "Violet", "#ae81ff", "#7b30d0"), ("rose", "Rose", "#f38ba8", "#b4235a"),
+               ("jaune", "Jaune", "#ffd866", "#946c00"), ("cyan", "Cyan", "#89ddff", "#00799e")],
+    "comment": [("vert_vscode", "Vert VS Code", "#6a9955", "#008000"), ("gris", "Gris", "#7f848e", "#8b949e"),
+                ("gris_bleute", "Gris bleuté", "#565f89", "#6a737d"), ("olive", "Olive", "#8a9a5b", "#5f7a3a"),
+                ("sable", "Sable", "#a89984", "#8c7b65"), ("lavande_pale", "Lavande pâle", "#8b8bb5", "#7a7aa8")],
+    "prepro": [("violet_vscode", "Violet VS Code", "#c586c0", "#af00db"), ("rose", "Rose", "#ff79c6", "#c2185b"),
+               ("bleu", "Bleu", "#569cd6", "#0000ff"), ("gris", "Gris", "#9d9d9d", "#6e7681"),
+               ("orange", "Orange", "#ffab70", "#b35900"), ("turquoise", "Turquoise", "#2dd4bf", "#00897b")],
+    "arduino": [("jaune_vscode", "Jaune VS Code", "#dcdcaa", "#795e26"), ("turquoise_arduino", "Turquoise Arduino", "#2dd4bf", "#00979d"),
+                ("orange_arduino", "Orange Arduino", "#ff9e64", "#d35400"), ("bleu", "Bleu", "#82aaff", "#1f5fbf"),
+                ("vert", "Vert", "#a6e3a1", "#2e7d32"), ("or", "Or", "#e0af68", "#8a6100")],
+}
+NOMS_CATEGORIES = {
+    "variable": "Variables", "fonction": "Fonctions", "constante": "Constantes", "classe": "Classes et types",
+    "controle": "Mots de contrôle", "mot": "Mots de type", "chaine": "Chaînes", "nombre": "Nombres",
+    "comment": "Commentaires", "prepro": "#include / #define", "arduino": "Fonctions Arduino",
+}
+PRESETS_ACTIFS: dict[str, str] = {}  # catégorie -> id du preset (absent = couleur du thème)
+
+
+def definir_presets(choix: dict):
+    """Ne garde que des choix connus (le réglage vient d'un fichier, il peut être abîmé)."""
+    PRESETS_ACTIFS.clear()
+    for cat, pid in (choix or {}).items():
+        if cat in PRESETS and any(p[0] == pid for p in PRESETS[cat]):
+            PRESETS_ACTIFS[cat] = pid
+
+
+def couleur_preset(cat: str, pid: str, sombre: bool) -> str | None:
+    p = next((p for p in PRESETS.get(cat, []) if p[0] == pid), None)
+    return (p[2] if sombre else p[3]) if p else None
+
+
 def nom_theme(nom: str) -> str:
     nom = ANCIENS.get(nom, nom)
     return nom if nom in THEMES or nom in PERSO else DEFAUT
 
 
-def get(nom: str) -> dict:
+def get(nom: str, presets: bool = True) -> dict:
+    """Thème complet ; les presets actifs remplacent la couleur de leur catégorie (sauf pendant
+    l'édition d'un thème, pour voir ses propres couleurs)."""
     nom = nom_theme(nom)
-    return PERSO.get(nom) or THEMES[nom]
+    t = PERSO.get(nom) or THEMES[nom]
+    if not presets or nom == APERCU or not PRESETS_ACTIFS:
+        return t
+    t = dict(t)
+    for cat, pid in PRESETS_ACTIFS.items():
+        couleur = couleur_preset(cat, pid, t["sombre"])
+        if couleur:
+            t[cat] = couleur
+    return t
 
 
 QSS = Template("""
@@ -268,6 +338,10 @@ QLabel#puce { background: $accent_doux; color: $accent; border-radius: 9px; padd
 QToolButton#lien { color: $accent; padding: 4px 8px; border-radius: 6px; }
 QToolButton#lien:hover { background: $accent_doux; }
 QToolButton#lien::menu-indicator { image: none; width: 0; }
+QLabel#toast { background: $surface; color: $texte; border: 1px solid $bordure; border-radius: 10px;
+               padding: 9px 16px; font-weight: 600; }
+QFrame#infobulle { background: $surface; border: 1px solid $bordure; border-radius: 10px; }
+QFrame#infobulle QLabel { color: $texte; background: transparent; }
 QFrame#bandeau { background: $accent_doux; border-bottom: 1px solid $bordure; }
 QFrame#bandeau QLabel { color: $texte; }
 QPushButton#lienBandeau { background: transparent; border: none; color: $accent; padding: 6px 10px; }
@@ -341,7 +415,9 @@ def _icones(couleur) -> dict:
 
 def appliquer(app: QApplication, nom: str):
     t = get(nom)
-    app.setStyle("Fusion")
+    from PySide6.QtWidgets import QProxyStyle
+    if not isinstance(app.style(), QProxyStyle):  # le style « réactif » (animations.py) enveloppe Fusion
+        app.setStyle("Fusion")
     p = QPalette()
     roles = {
         QPalette.ColorRole.Window: t["fond"], QPalette.ColorRole.WindowText: t["texte"],

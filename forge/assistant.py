@@ -1,8 +1,14 @@
 """Assistant Claude intégré : discussion sur le code du projet, corrections appliquées après relecture."""
 import difflib
 import html
+import json
 import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QKeyEvent
@@ -35,6 +41,26 @@ COMPLET dans un seul bloc ```cpp dont la toute première ligne est exactement `/
 (exemples : `// Fichier: Capteur.h`, `// Fichier: src/Ecran.cpp`). Un bloc par fichier. L'utilisateur verra la \
 différence et choisira de l'appliquer. Pour un simple extrait d'illustration, n'ajoute pas cette ligne. \
 Garde le style et les noms existants (souvent en français) et ne change que ce qui est utile."""
+
+SOURCES = {"auto": "Automatique (compte Claude si connecté)", "claude_code": "Mon compte Claude (Claude Code)",
+           "api": "Clé API Anthropic"}
+
+AIDE_INSTALLATION = """**Connecter ton compte Claude, sans clé API**
+
+Il faut un abonnement Claude Pro, Max, Team ou Enterprise, et l'outil officiel **Claude Code** installé sur ce PC :
+
+1. Ouvre **PowerShell** (menu Démarrer → « PowerShell »).
+2. Tape cette commande puis Entrée :
+
+```
+winget install Anthropic.ClaudeCode
+```
+
+   (ou, si winget n'est pas disponible : `irm https://claude.ai/install.ps1 | iex`)
+3. Reviens ici et clique sur **Revérifier**, puis sur **Se connecter** : la connexion se fait dans ton navigateur.
+
+Claude Code est lancé par ArduForge **sans aucun outil** : il ne peut ni lire tes fichiers, ni exécuter de commande, \
+ni téléverser. Il répond seulement, et chaque modification passe par la différence que tu valides."""
 
 RE_FICHIER = re.compile(r"^\s*//\s*Fichier\s*:\s*(\S+)\s*$")
 
@@ -107,6 +133,167 @@ class Requete(QThread):
             self.erreur.emit(f"Erreur de l'API ({e.status_code}).")
         except Exception as e:  # on ne laisse jamais planter l'appli
             self.erreur.emit(f"Erreur : {e}")
+
+
+# --------------------------------------------------------------------------
+# Compte Claude via Claude Code (sans clé API) : on pilote la commande « claude »
+# installée sur le PC, en mode non interactif et SANS aucun outil (elle ne peut
+# ni lire, ni modifier, ni exécuter quoi que ce soit : elle ne fait que répondre).
+# --------------------------------------------------------------------------
+INSTALLER_CLAUDE = "winget install Anthropic.ClaudeCode"
+_SANS_FENETRE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def trouver_claude() -> str:
+    exe = shutil.which("claude")
+    if exe:
+        return exe
+    maison = Path.home()
+    for c in (maison / ".local/bin/claude.exe", maison / ".local/bin/claude",
+              Path(os.environ.get("APPDATA", maison)) / "npm/claude.cmd"):
+        if c.is_file():
+            return str(c)
+    return ""
+
+
+def _env_claude() -> dict:
+    env = dict(os.environ)
+    env.pop("ANTHROPIC_API_KEY", None)  # sinon Claude Code facture la clé au lieu du compte
+    return env
+
+
+def alias_modele(modele: str) -> str:
+    return next((a for a in ("opus", "haiku") if a in modele), "sonnet")
+
+
+class EtatClaudeCode(QThread):
+    """Vérifie en arrière-plan si Claude Code est installé et connecté."""
+    resultat = Signal(str, str)  # "absent" | "deconnecte" | "connecte", détail
+
+    def run(self):
+        exe = trouver_claude()
+        if not exe:
+            self.resultat.emit("absent", "")
+            return
+        try:
+            r = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=20, env=_env_claude(), creationflags=_SANS_FENETRE)
+        except (OSError, subprocess.SubprocessError) as e:
+            self.resultat.emit("absent", str(e))
+            return
+        detail = ""
+        try:
+            info = json.loads(r.stdout)
+            detail = info.get("email") or info.get("account", {}).get("email", "") if isinstance(info, dict) else ""
+            if isinstance(info, dict) and info.get("loggedIn") is False:
+                r.returncode = 1
+        except (ValueError, AttributeError):
+            pass
+        self.resultat.emit("connecte" if r.returncode == 0 else "deconnecte", detail or "")
+
+
+def connecter_claude_code() -> bool:
+    """Ouvre la connexion au compte Claude dans une fenêtre à part (navigateur) : rien n'est saisi par l'appli."""
+    exe = trouver_claude()
+    if not exe:
+        return False
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen([exe, "auth", "login"], env=_env_claude(),
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+        else:
+            subprocess.Popen([exe, "auth", "login"], env=_env_claude())
+        return True
+    except OSError:
+        return False
+
+
+class RequeteClaudeCode(QThread):
+    """Même interface que Requete, mais via « claude -p » et l'abonnement Claude."""
+    morceau = Signal(str)
+    fini = Signal()
+    erreur = Signal(str)
+
+    def __init__(self, modele, systeme, messages, parent=None):
+        super().__init__(parent)
+        self.modele, self.systeme, self.messages = modele, systeme, messages
+        self.proc: subprocess.Popen | None = None
+
+    def _invite(self) -> str:
+        *avant, dernier = self.messages
+        if not avant:
+            return dernier["content"]
+        hist = "\n\n".join(f"<{m['role']}>\n{m['content']}\n</{m['role']}>" for m in avant)
+        return f"<historique_de_la_discussion>\n{hist}\n</historique_de_la_discussion>\n\n{dernier['content']}"
+
+    def tuer(self):
+        p = self.proc
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+            except OSError:
+                pass
+
+    def run(self):
+        exe = trouver_claude()
+        if not exe:
+            self.erreur.emit("Claude Code n'est pas installé sur ce PC.")
+            return
+        dossier = tempfile.mkdtemp(prefix="arduforge_claude_")  # dossier vide : aucun fichier du PC exposé
+        systeme = Path(dossier) / "systeme.txt"
+        journal = Path(dossier) / "erreurs.txt"
+        try:
+            systeme.write_text(self.systeme, encoding="utf-8")
+            with open(journal, "w", encoding="utf-8") as err:
+                self.proc = subprocess.Popen(
+                    [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                     "--tools", "", "--strict-mcp-config", "--no-session-persistence",
+                     "--model", alias_modele(self.modele), "--append-system-prompt-file", str(systeme)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, cwd=dossier,
+                    env=_env_claude(), creationflags=_SANS_FENETRE, text=True, encoding="utf-8", errors="replace")
+                self.proc.stdin.write(self._invite())
+                self.proc.stdin.close()
+                recu, resultat = False, None
+                for ligne in self.proc.stdout:
+                    if self.isInterruptionRequested():
+                        self.tuer()
+                        break
+                    try:
+                        m = json.loads(ligne)
+                    except ValueError:
+                        continue
+                    if m.get("type") == "stream_event":
+                        d = m.get("event", {}).get("delta", {})
+                        if d.get("type") == "text_delta" and d.get("text"):
+                            recu = True
+                            self.morceau.emit(d["text"])
+                    elif m.get("type") == "result":
+                        resultat = m
+                self.proc.wait(timeout=10)
+            if self.isInterruptionRequested():
+                self.fini.emit()
+            elif resultat and resultat.get("is_error"):
+                self.erreur.emit(self._message(str(resultat.get("result", ""))))
+            elif resultat:
+                if not recu and resultat.get("result"):
+                    self.morceau.emit(str(resultat["result"]))
+                self.fini.emit()
+            else:
+                self.erreur.emit(self._message(journal.read_text(encoding="utf-8", errors="replace")))
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            self.tuer()
+            self.erreur.emit(f"Claude Code n'a pas pu répondre : {e}")
+        finally:
+            shutil.rmtree(dossier, ignore_errors=True)
+
+    @staticmethod
+    def _message(txt: str) -> str:
+        bas = txt.lower()
+        if any(m in bas for m in ("log in", "login", "not logged", "authenticat", "/login")):
+            return "Ton compte Claude n'est pas connecté : clique sur « Se connecter » en haut du panneau."
+        if "limit" in bas:
+            return "Limite d'utilisation de ton abonnement atteinte pour le moment, réessaie plus tard."
+        return "Claude Code a renvoyé une erreur : " + (txt.strip().splitlines() or ["inconnue"])[-1][:300]
 
 
 # --------------------------------------------------------------------------
@@ -270,6 +457,22 @@ class PanneauAssistant(QWidget):
         haut.addWidget(self.modele, 1)
         haut.addWidget(nouveau)
 
+        # d'où viennent les réponses : compte Claude (Claude Code) ou clé API
+        self.source = QComboBox()
+        for cle, nom in SOURCES.items():
+            self.source.addItem(nom, cle)
+        self.source.setCurrentIndex(max(0, self.source.findData(reglages.value("source_ia", "auto"))))
+        self.source.currentIndexChanged.connect(self._source_changee)
+        self.etat_cc = QLabel(objectName="discret", textFormat=Qt.TextFormat.RichText)
+        self.etat_cc.linkActivated.connect(self._action_cc)
+        ligne_source = QHBoxLayout()
+        ligne_source.addWidget(QLabel("Réponses via"))
+        ligne_source.addWidget(self.source, 1)
+        self.claude_code = "inconnu"
+        self._verif: EtatClaudeCode | None = None
+        self.relance_verif = QTimer(self, interval=4000, timeout=self.verifier_claude_code)
+        self._essais_verif = 0
+
         self.vue = QTextBrowser(openLinks=False)
         self.vue.anchorClicked.connect(self._lien)
 
@@ -289,12 +492,14 @@ class PanneauAssistant(QWidget):
         bas = QHBoxLayout()
         bas.addWidget(self.saisie, 1)
         bas.addWidget(self.bouton, 0, Qt.AlignmentFlag.AlignBottom)
-        note = QLabel("Le code du projet ouvert est envoyé à l'API Anthropic pour répondre.", objectName="discret")
+        self.note = note = QLabel(objectName="discret")
         note.setWordWrap(True)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 4, 8, 8)
         v.addLayout(haut)
+        v.addLayout(ligne_source)
+        v.addWidget(self.etat_cc)
         v.addWidget(self.vue, 1)
         v.addLayout(rapides)
         v.addLayout(bas)
@@ -302,12 +507,94 @@ class PanneauAssistant(QWidget):
 
         self.minuteur = QTimer(self, singleShot=True, interval=70, timeout=self.rendre)
         self.rendre()
+        self._maj_etat_cc()
+        QTimer.singleShot(400, self.verifier_claude_code)
+
+    # --- source des réponses -------------------------------------------------
+    def verifier_claude_code(self):
+        if self._verif and self._verif.isRunning():
+            return
+        self._verif = EtatClaudeCode(self)
+        self._verif.resultat.connect(self._etat_recu)
+        self._verif.start()
+
+    def _etat_recu(self, etat, detail):
+        self.claude_code = etat
+        self.detail_cc = detail
+        if etat == "connecte" or self._essais_verif <= 0:
+            self.relance_verif.stop()
+        self._essais_verif -= 1
+        self._maj_etat_cc()
+        if not self.affichage:
+            self.rendre()
+
+    def _source_changee(self):
+        self.r.setValue("source_ia", self.source.currentData())
+        self._maj_etat_cc()
+        if not self.affichage:
+            self.rendre()
+
+    def backend(self) -> str:
+        """« claude_code », « api » ou « » (rien de configuré)."""
+        choix = self.source.currentData()
+        if choix == "claude_code":
+            return "claude_code"
+        if choix == "api":
+            return "api" if lire_cle() else ""
+        if self.claude_code == "connecte":
+            return "claude_code"
+        return "api" if lire_cle() else ""
+
+    def _maj_etat_cc(self):
+        t = self.theme
+        lien = f"color:{t['accent']}"
+        choix = self.source.currentData()
+        if choix == "api":
+            txt = "Clé API : " + ("enregistrée ✓" if lire_cle() else f"<a href='configurer' style='{lien}'>à configurer</a>")
+        elif self.claude_code == "connecte":
+            txt = "● Compte Claude connecté" + (f" ({html.escape(self.detail_cc)})" if getattr(self, "detail_cc", "") else "") \
+                + f" · <a href='deconnexion' style='{lien}'>aide</a>"
+        elif self.claude_code == "deconnecte":
+            txt = f"○ Claude Code installé, compte non connecté · <a href='connexion' style='{lien}'>Se connecter</a>"
+        elif self.claude_code == "absent":
+            txt = (f"○ Claude Code n'est pas installé · <a href='installer' style='{lien}'>Comment l'installer</a>"
+                   f" · <a href='verifier' style='{lien}'>Revérifier</a>")
+        else:
+            txt = "Recherche de Claude Code…"
+        self.etat_cc.setText(f"<span style='color:{t['texte2']}'>{txt}</span>")
+        self.note.setText("Le code du projet ouvert est envoyé à Claude (ton compte, via Claude Code, sans aucun "
+                          "accès à tes fichiers)." if self.backend() == "claude_code"
+                          else "Le code du projet ouvert est envoyé à l'API Anthropic pour répondre.")
+
+    def _action_cc(self, action):
+        if action == "configurer":
+            self.configurer.emit()
+        elif action == "verifier":
+            self.verifier_claude_code()
+        elif action == "connexion":
+            if connecter_claude_code():
+                self.affichage.append(("info", "Une fenêtre s'est ouverte : connecte-toi à ton compte Claude dans "
+                                               "le navigateur (c'est toi qui saisis tes identifiants, jamais l'appli). "
+                                               "Le panneau se met à jour tout seul."))
+                self.rendre()
+                self._essais_verif = 30
+                self.relance_verif.start()
+        elif action == "installer":
+            self.affichage.append(("info", AIDE_INSTALLATION))
+            self.rendre()
+        elif action == "deconnexion":
+            self.affichage.append(("info", "Les réponses utilisent ton abonnement Claude (Pro, Max, Team ou "
+                                           "Enterprise) via Claude Code, sans clé API. Pour changer de compte : "
+                                           "ouvre un terminal et tape `claude auth logout`, puis reconnecte-toi ici."))
+            self.rendre()
 
     # --- apparence ---------------------------------------------------------
     def definir_theme(self, t, police=""):
         self.theme = t
         if police:
             self.police = police
+        if hasattr(self, "etat_cc"):
+            self._maj_etat_cc()
         self.vue.setStyleSheet(f"QTextBrowser {{ background:{t['fond']}; color:{t['texte']}; border:none; }}")
         self.rendre()
 
@@ -317,8 +604,9 @@ class PanneauAssistant(QWidget):
         en_bas = barre.value() >= barre.maximum() - 30
         self.blocs = []
         if not self.affichage:
-            cle = "" if lire_cle() else (f"<p><a href='action:configurer' style='color:{t['accent']}'>"
-                                         "→ Configurer ta clé API Anthropic</a></p>")
+            cle = "" if self.backend() else (
+                f"<p>Pour commencer, connecte ton <b>compte Claude</b> (via Claude Code, sans clé) "
+                f"ou <a href='action:configurer' style='color:{t['accent']}'>configure une clé API Anthropic</a>.</p>")
             corps = (f"<div style='color:{t['texte2']}'><p style='font-size:15px;color:{t['texte']}'><b>✦ Assistant Claude</b></p>"
                      "<p>Je vois le fichier ouvert, les autres fichiers du projet et la dernière compilation.</p>"
                      "<p>Demande-moi d'expliquer, de corriger ou d'améliorer ton code : chaque modification "
@@ -335,6 +623,8 @@ class PanneauAssistant(QWidget):
                         f"{html.escape(texte).replace(chr(10), '<br>')}</td></tr></table>")
                 elif role == "erreur":
                     morceaux.append(f"<p style='color:{t['erreur']}'>⚠ {html.escape(texte)}</p>")
+                elif role == "info":
+                    morceaux.append(f"<div style='color:{t['texte2']};margin-top:10px'>{rendre(texte, t, self.police, self.blocs)}</div>")
                 else:
                     curseur = f"<span style='color:{t['accent']}'> ▍</span>" if en_cours else ""
                     morceaux.append(f"<p style='margin-top:12px;color:{t['accent']};font-size:10px'><b>✦ CLAUDE</b></p>"
@@ -349,15 +639,24 @@ class PanneauAssistant(QWidget):
         texte = texte.strip()
         if not texte or self.requete:
             return
-        cle = lire_cle()
-        if not cle:
-            self.configurer.emit()
+        if self.claude_code == "inconnu" and self._verif and self.source.currentData() != "api":
+            self._verif.wait(5000)  # vérification du démarrage pas encore terminée
+            QApplication.processEvents()
+        source = self.backend()
+        if not source:
+            if self.source.currentData() == "claude_code" or self.claude_code in ("deconnecte", "absent"):
+                self._action_cc("connexion" if self.claude_code == "deconnecte" else "installer")
+            else:
+                self.configurer.emit()
             return
         self.saisie.clear()
         self.historique.append({"role": "user", "content": texte})
         self.affichage += [("user", texte), ("assistant", "")]
         systeme = SYSTEME + "\n\n" + self._contexte()
-        self.requete = Requete(cle, self.modele.currentData(), systeme, list(self.historique), self)
+        if source == "claude_code":
+            self.requete = RequeteClaudeCode(self.modele.currentData(), systeme, list(self.historique), self)
+        else:
+            self.requete = Requete(lire_cle(), self.modele.currentData(), systeme, list(self.historique), self)
         self.requete.morceau.connect(self._morceau)
         self.requete.fini.connect(self._fini)
         self.requete.erreur.connect(self._erreur)
@@ -424,6 +723,8 @@ class PanneauAssistant(QWidget):
     def _bouton(self):
         if self.requete:
             self.requete.requestInterruption()
+            if isinstance(self.requete, RequeteClaudeCode):
+                self.requete.tuer()
         else:
             self.envoyer(self.saisie.toPlainText())
 
@@ -437,7 +738,11 @@ class PanneauAssistant(QWidget):
     def arreter(self):
         if self.requete:
             self.requete.requestInterruption()
+            if isinstance(self.requete, RequeteClaudeCode):
+                self.requete.tuer()
             self.requete.wait(3000)
+        if self._verif:
+            self._verif.wait(3000)
 
     def _lien(self, url):
         morceaux = url.toString().split(":")

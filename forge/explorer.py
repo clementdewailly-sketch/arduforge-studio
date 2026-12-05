@@ -111,7 +111,8 @@ class Delegue(QStyledItemDelegate):
         t, genre = self.ex.theme, index.data(R_GENRE)
         r = QRectF(opt.rect).adjusted(4, 2, -6, -2)
         selec = bool(opt.state & QStyle.StateFlag.State_Selected)
-        survol = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+        survol = self.ex.survol.niveau(index) if hasattr(self.ex, "survol") else float(
+            bool(opt.state & QStyle.StateFlag.State_MouseOver))
         titre = index.data(R_TITRE) or ""
         sous = index.data(R_SOUS) or ""
         p.save()
@@ -137,14 +138,21 @@ class Delegue(QStyledItemDelegate):
         else:
             # fond : carte, sélection ou survol
             if self.ex.design == "cartes":
-                p.setBrush(QColor(t["surface2"] if survol and not selec else t["surface"]))
+                p.setBrush(QColor(t["surface"]))
                 p.setPen(QColor(t["accent"] if selec else t["bordure"]))
                 p.drawRoundedRect(r.adjusted(4, 3, -2, -3), 10, 10)
+                if survol and not selec:
+                    voile = QColor(t["surface2"])
+                    voile.setAlphaF(survol)
+                    p.setBrush(voile)
+                    p.drawRoundedRect(r.adjusted(4, 3, -2, -3), 10, 10)
             elif selec or survol:
                 fond = QColor(t["accent"])
                 fond.setAlphaF(0.16)
+                voile = QColor(t["surface2"])
+                voile.setAlphaF(survol)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(fond if selec else QColor(t["surface2"]))
+                p.setBrush(fond if selec else voile)
                 p.drawRoundedRect(r, 7, 7)
                 if selec and genre == "fichier":
                     p.setBrush(QColor(t["accent"]))
@@ -244,6 +252,8 @@ class Explorateur(QWidget):
         self.arbre = QTreeWidget(objectName="explorateur", headerHidden=True)
         self.arbre.setMouseTracking(True)
         self.arbre.setItemDelegate(Delegue(self))
+        from .animations import SurvolListe
+        self.survol = SurvolListe(self.arbre)
         self.arbre.setUniformRowHeights(False)
         self.arbre.itemClicked.connect(self._clic)
         self.arbre.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

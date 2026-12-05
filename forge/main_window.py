@@ -1,5 +1,6 @@
 """Fenêtre principale : panneaux déplaçables, éditeur à onglets, compilation et téléversement."""
 import datetime
+import json
 import re
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget,
                                QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
-from . import __version__, theme
+from . import __version__, animations, theme
 from . import mise_a_jour as maj
 from . import bibliotheque as biblio
 from .accueil import Accueil
@@ -93,6 +94,11 @@ class FenetrePrincipale(QMainWindow):
         if self.r.value("disposition"):
             self.restoreState(self.r.value("disposition"))
         theme.charger_perso()
+        try:
+            theme.definir_presets(json.loads(self.r.value("presets", "{}") or "{}"))
+        except (TypeError, ValueError):
+            pass
+        self.toast = animations.Toast(self)
         self.appliquer_apparence(self.r.value("theme", theme.DEFAUT), int(self.r.value("police", 11)),
                                  self.r.value("police_famille", ""), self.r.value("explorateur", "structure"))
 
@@ -280,6 +286,7 @@ class FenetrePrincipale(QMainWindow):
         m = mb.addMenu("&Outils")
         self.a_assistant = self._action("Assistant Claude", self.montrer_assistant, "Ctrl+L", m)
         self.a_raccourcis = self._action("Raccourcis de code", self.montrer_raccourcis, "Ctrl+J", m)
+        self.a_montage = self._action("Aide au montage…", self.aide_montage, "Ctrl+M", m)
         self._action("App iPhone…", self.app_iphone, None, m)
         self._action("Paramètres…", self.parametres, "Ctrl+,", m)
         aide = next(a for a in mb.actions() if a.text() == "&Aide")
@@ -297,11 +304,13 @@ class FenetrePrincipale(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.d_moniteur.toggleViewAction())
         tb.addAction(self.a_raccourcis)
+        tb.addAction(self.a_montage)
         tb.addAction(self.a_assistant)
         icones = {self.a_accueil: "⌂  Accueil", self.a_verifier: "✓   Vérifier", self.a_televerser: "↑   Téléverser",
                   self.a_arreter: "■   Arrêter", self.a_nouveau: "＋  Projet",
                   self.a_entete: "＋  Module", self.a_enreg: "Enregistrer",
-                  self.a_assistant: "✦  Assistant", self.a_raccourcis: "{ }  Raccourcis"}
+                  self.a_assistant: "✦  Assistant", self.a_raccourcis: "{ }  Raccourcis",
+                  self.a_montage: "⚡  Montage"}
         for action, texte in icones.items():
             action.setIconText(texte)
         tb.widgetForAction(self.a_televerser).setObjectName("primaire")
@@ -326,6 +335,7 @@ class FenetrePrincipale(QMainWindow):
         self.r.setValue("police_famille", famille)
         t = theme.get(nom)
         theme.appliquer(QApplication.instance(), nom)
+        animations.definir(self.r.value("animations", "completes"), t)
         self.console.couleurs = t
         for i, ed in enumerate(self._editeurs()):
             ed.appliquer_theme(nom)
@@ -341,6 +351,8 @@ class FenetrePrincipale(QMainWindow):
             self.explorateur.definir_design(design)
         ed = self.onglets.currentWidget()
         self.contexte.definir(self.projet, ed.chemin if ed else None, t)
+        if getattr(self, "_montage", None):
+            self._montage.definir_theme(t)
 
     def apparence(self):
         DialogueApparence(self.r, self.appliquer_apparence, self.explorateur.design, self).exec()
@@ -382,10 +394,12 @@ class FenetrePrincipale(QMainWindow):
             for d in self.findChildren(QDockWidget):
                 d.hide()
             self.pile.setCurrentWidget(self.accueil)
+            animations.fondu_entree(self.accueil, 160)
 
     def montrer_editeur(self):
         if self.pile.currentWidget() is self.accueil:
             self.pile.setCurrentWidget(self.onglets)
+            animations.fondu_entree(self.onglets, 160)
             if getattr(self, "_etat_editeur", None):
                 self.restoreState(self._etat_editeur)
             else:
@@ -718,11 +732,25 @@ class FenetrePrincipale(QMainWindow):
         self.onglets.setTabIcon(i, icone_badge(chemin.suffix, theme.get(self.r.value("theme"))))
         ed.modifie.connect(lambda m, e=ed: self._titre_onglet(e, m))
         ed.raccourcis_fn = self.raccourcis.par_declencheur
-        ed.sources_fn = lambda e=ed: self._sources_projet(sauf=e.chemin)
+        ed.fichiers_fn = self._fichiers_projet
+        ed.aller_definition.connect(lambda f, n: (self.ouvrir_fichier(Path(f)) or ed).aller_ligne(n))
         ed.demande.connect(lambda consigne, extrait: (self.montrer_assistant(), self.assistant.demander(consigne, extrait)))
         self.onglets.setCurrentIndex(i)
         self.montrer_editeur()
         return ed
+
+    def _fichiers_projet(self) -> dict[str, str]:
+        """{chemin: texte} des fichiers du projet (version de l'éditeur si ouverts)."""
+        if not self.projet:
+            return {}
+        ouverts = {e.chemin: e for e in self._editeurs()}
+        res = {}
+        for f in self.projet.fichiers():
+            try:
+                res[str(f)] = ouverts[f].toPlainText() if f in ouverts else f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+        return res
 
     def _sources_projet(self, sauf=None) -> list[str]:
         """Texte des autres fichiers du projet (version de l'éditeur si ouverts) pour la complétion."""
@@ -762,8 +790,8 @@ class FenetrePrincipale(QMainWindow):
 
     def enregistrer(self):
         ed = self.onglets.currentWidget()
-        if ed:
-            ed.enregistrer()
+        if ed and ed.enregistrer():
+            self.toast.montrer(f"✔ {ed.chemin.name} enregistré")
 
     def tout_enregistrer(self) -> bool:
         return all(ed.enregistrer() for ed in self._editeurs() if ed.est_modifie)
@@ -956,6 +984,8 @@ class FenetrePrincipale(QMainWindow):
             self.console.ecrire("✔ Compilation réussie." if ok else
                                 "✘ Échec de la compilation (double-clic sur une erreur pour y aller).",
                                 "ok" if ok else "err")
+            if not puis or not ok:
+                self.toast.montrer("✔ Compilation réussie" if ok else "✘ Échec de la compilation", 2200)
             if ok and puis:
                 puis()
         self.cli.compiler(self.projet.chemin, fqbn, self.projet.dossier_build, fin)
@@ -1017,6 +1047,7 @@ class FenetrePrincipale(QMainWindow):
                                     "✘ Échec du téléversement. Vérifie le port, le câble et la carte "
                                     "(pour certains ESP32 : maintiens BOOT pendant l'envoi).",
                                     "ok" if ok else "err")
+                self.toast.montrer("✔ Téléversement réussi" if ok else "✘ Échec du téléversement", 2600)
                 if ok and reconnecter:
                     QTimer.singleShot(1500, lambda: self.moniteur.btn.setChecked(True))
             self.cli.televerser(self.projet.chemin, fqbn, port, self.projet.dossier_build, fin)
@@ -1072,6 +1103,43 @@ class FenetrePrincipale(QMainWindow):
     # ======================================================================
     # Assistant
     # ======================================================================
+    def aide_montage(self):
+        """Fenêtre non modale : on peut câbler en gardant le code sous les yeux."""
+        from .montage import DialogueMontage
+        if getattr(self, "_montage", None) is None:
+            self._montage = d = DialogueMontage(theme.get(self.r.value("theme")), self._fichiers_projet,
+                                                lambda: self.cb_carte.currentData(), self)
+            d.inserer_code.connect(self._inserer_exemple)
+            d.ajouter_notes.connect(self._ajouter_notes)
+            d.demander.connect(lambda txt: (self.montrer_assistant(), self.assistant.envoyer(txt)))
+        self._montage.definir_theme(theme.get(self.r.value("theme")))
+        self._montage.show()
+        self._montage.raise_()
+        self._montage.activateWindow()
+
+    def _inserer_exemple(self, code):
+        ed = self.onglets.currentWidget()
+        if not ed:
+            QMessageBox.information(self, "Code d'exemple", "Ouvre d'abord un fichier du projet.")
+            return
+        if ed.textCursor().hasSelection() or ed.toPlainText().strip():
+            rep = QMessageBox.question(self, "Code d'exemple",
+                                       f"Insérer le code d'exemple à la position du curseur dans {ed.chemin.name} ?\n"
+                                       "(Rien n'est remplacé ; Ctrl+Z pour annuler.)")
+            if rep != QMessageBox.StandardButton.Yes:
+                return
+        self._inserer_code(code)
+        self.toast.montrer("Code d'exemple inséré")
+
+    def _ajouter_notes(self, texte):
+        if not self._projet_requis():
+            return
+        actuel = self.notes.toPlainText().rstrip()
+        self.notes.setPlainText((actuel + "\n\n" if actuel else "") + texte + "\n")
+        self.d_notes.show()
+        self.d_notes.raise_()
+        self.toast.montrer("Montage ajouté aux notes")
+
     def montrer_assistant(self):
         self.d_assistant.show()
         self.d_assistant.raise_()

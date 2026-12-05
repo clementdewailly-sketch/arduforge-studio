@@ -72,6 +72,10 @@ clic droit sur un fichier → **Copier dans ma bibliothèque de modules**. Les f
 ## Couleurs du code
 
 Affichage > Apparence > **Personnaliser les couleurs** : 31 couleurs réglables, plus le gras des mots-clés.
+
+Onglet **Couleurs du code** : un preset par catégorie (variables, fonctions, constantes, classes, mots-clés, chaînes,
+nombres, commentaires, #include, fonctions Arduino), qui garde sa couleur quel que soit le thème. Le même onglet
+Général règle les animations (Complètes, Réduites, Désactivées).
 Les thèmes **VS Code sombre** et **VS Code clair** reprennent les couleurs de Visual Studio Code. Le groupe
 **« Tes symboles et constantes »** colore à part les constantes (`OUTPUT`, `INPUT`, `HIGH`, `LED_BUILTIN`,
 tes `#define` et `const`), tes variables, tes fonctions et tes classes — y compris celles des modules importés.
@@ -100,18 +104,34 @@ raccourcis (`${1:nom}` = champ, `$0` = position finale) ; un raccourci perso peu
 
 ## Assistant Claude
 
-Panneau **Assistant Claude** (Ctrl+L, ou bouton ✦ Assistant).
+Panneau **Assistant Claude** (Ctrl+L, ou bouton ✦ Assistant). Deux façons de le faire répondre (menu « Réponses via ») :
 
-1. Crée une clé API sur console.anthropic.com, puis colle-la dans Outils > Paramètres
-   (stockée dans le Gestionnaire d'identifiants de Windows).
-2. Pose ta question, ou utilise les boutons : Expliquer · Corriger les erreurs · Relire · Commenter.
-   Clic droit dans le code → « Demander à Claude » pour une sélection.
-3. Claude voit le fichier ouvert, les autres fichiers du projet (même non enregistrés) et la dernière compilation.
-4. **▶ Appliquer à Capteur.h** montre d'abord la différence ; une sauvegarde est faite, Ctrl+Z annule,
-   rien n'est enregistré ni téléversé sans toi. Seuls les fichiers du projet (racine ou src/) peuvent être modifiés.
+- **Mon compte Claude (Claude Code)** — sans clé API, avec un abonnement Pro, Max, Team ou Enterprise.
+  Installe Claude Code une fois (`winget install Anthropic.ClaudeCode` dans PowerShell), puis clique sur
+  « Se connecter » dans le panneau : la connexion se fait dans ton navigateur. ArduForge lance Claude Code
+  **sans aucun outil** : il ne peut ni lire tes fichiers, ni exécuter de commande, il répond seulement.
+  Usage personnel, avec ton propre compte.
+- **Clé API Anthropic** — crée une clé sur console.anthropic.com, puis colle-la dans Outils > Paramètres
+  (elle est rangée dans le gestionnaire d'identifiants de Windows).
 
-Modèles : Sonnet 5.5 (par défaut), Opus 5.5 (le plus fort), Haiku 5.5 (le plus rapide).
-L'utilisation de l'API est facturée par Anthropic selon ton compte.
+Claude voit le fichier ouvert, les autres fichiers du projet (même non enregistrés) et la dernière compilation.
+Chaque modification proposée s'affiche d'abord en différence ; rien n'est appliqué, enregistré ni téléversé sans toi.
+Clic droit dans le code → « Demander à Claude » pour une sélection.
+
+## Aide aux paramètres et fiche au survol
+
+- Dans les parenthèses d'un appel, une bulle affiche la signature, le paramètre en cours et son rôle en français.
+- Au survol d'un nom : déclaration, fichier, ligne et commentaire. **Ctrl+clic** : aller à la définition.
+
+## Aide au montage
+
+Outils > **Aide au montage** (Ctrl+M) :
+
+- 12 montages avec schéma, tableau des fils, matériel, consignes de sécurité et code d'exemple
+  (insérable dans le fichier ouvert, ou ajouté aux notes du projet).
+- **Broches de mon projet** : liste les broches utilisées et signale les conflits (D0/D1 avec Serial, A4/A5 avec I2C,
+  PWM, interruptions, pinMode manquant…) — règles Arduino Uno / Nano.
+- **Calcul de résistance LED** : valeur normalisée, courant réel, puissance et anneaux de couleur.
 
 ## App iPhone
 

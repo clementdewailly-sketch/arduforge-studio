@@ -230,3 +230,153 @@ def remplir(completer: QCompleter, liste: list[Suggestion]):
         it.setData(s.detail, R_DETAIL)
         it.setData(s.insertion or s.nom, R_INSERTION)
         modele.appendRow(it)
+
+
+# --------------------------------------------------------------------------
+# Documentation en français (fiche au survol, aide aux paramètres)
+# --------------------------------------------------------------------------
+ARDUINO_DOC = {
+    "pinMode": ("Configure une broche en entrée ou en sortie (dans setup()).",
+                {"pin": "numéro de broche : 2, 13, A0…", "mode": "INPUT, OUTPUT ou INPUT_PULLUP"}),
+    "digitalWrite": ("Met une broche de sortie à l'état haut ou bas.",
+                     {"pin": "broche configurée en OUTPUT", "HIGH|LOW": "HIGH = tension de la carte, LOW = 0 V"}),
+    "digitalRead": ("Lit l'état d'une broche d'entrée : HIGH ou LOW.", {"pin": "broche en INPUT ou INPUT_PULLUP"}),
+    "analogRead": ("Lit une tension sur une entrée analogique : 0 (0 V) à 1023 (tension de référence).",
+                   {"pin": "A0 à A5 sur Uno"}),
+    "analogWrite": ("Sortie PWM (variation d'intensité ou de vitesse). Uno : broches 3, 5, 6, 9, 10, 11.",
+                    {"pin": "broche PWM", "0-255": "rapport cyclique : 0 = éteint, 255 = plein"}),
+    "delay": ("Met le programme en pause. Rien d'autre ne s'exécute pendant ce temps.", {"ms": "durée en millisecondes"}),
+    "delayMicroseconds": ("Pause très courte.", {"us": "durée en microsecondes"}),
+    "millis": ("Millisecondes écoulées depuis le démarrage (repasse à 0 après ~50 jours).", {}),
+    "micros": ("Microsecondes écoulées depuis le démarrage.", {}),
+    "map": ("Convertit une valeur d'une plage vers une autre (calcul entier).",
+            {"value": "valeur à convertir", "fromLow": "début de la plage d'origine", "fromHigh": "fin de la plage d'origine",
+             "toLow": "début de la plage cible", "toHigh": "fin de la plage cible"}),
+    "constrain": ("Limite une valeur entre un minimum et un maximum.",
+                  {"x": "valeur", "min": "minimum", "max": "maximum"}),
+    "random": ("Nombre aléatoire entre min (inclus) et max (exclu).", {"min": "minimum", "max": "maximum (exclu)"}),
+    "tone": ("Joue une note sur un buzzer passif.",
+             {"pin": "broche du buzzer", "frequency": "fréquence en hertz", "duration": "durée en ms (facultatif)"}),
+    "noTone": ("Arrête la note jouée par tone().", {"pin": "broche du buzzer"}),
+    "pulseIn": ("Mesure la durée d'une impulsion (ex. écho d'un capteur ultrason).",
+                {"pin": "broche à mesurer", "HIGH|LOW": "niveau de l'impulsion", "timeout": "délai max en µs"}),
+    "attachInterrupt": ("Appelle une fonction instantanément sur un changement de broche. Uno : broches 2 et 3.",
+                        {"digitalPinToInterrupt(pin)": "broche d'interruption", "isr": "fonction courte, sans delay()",
+                         "mode": "RISING, FALLING ou CHANGE"}),
+    "shiftOut": ("Envoie un octet bit par bit (registre à décalage 74HC595).",
+                 {"dataPin": "broche de données", "clockPin": "broche d'horloge", "bitOrder": "MSBFIRST ou LSBFIRST",
+                  "value": "octet à envoyer"}),
+}
+MEMBRES_DOC = {
+    "begin": "Démarre la liaison (Serial : vitesse en bauds, ex. 9600 ou 115200).",
+    "print": "Écrit une valeur sans retour à la ligne.",
+    "println": "Écrit une valeur puis passe à la ligne.",
+    "available": "Nombre d'octets reçus en attente de lecture.",
+    "read": "Lit un octet reçu (-1 s'il n'y en a pas).",
+}
+CONST_DOC = {
+    "HIGH": "Niveau haut : 5 V (Uno, Nano, Mega) ou 3,3 V (ESP32).",
+    "LOW": "Niveau bas : 0 V.",
+    "INPUT": "Broche en entrée (sans résistance de tirage : l'état « flotte » si rien n'est branché).",
+    "OUTPUT": "Broche en sortie : 20 mA conseillés, 40 mA maximum absolu par broche sur AVR.",
+    "INPUT_PULLUP": "Entrée avec résistance interne vers le +. Bouton vers GND : appuyé = LOW.",
+    "LED_BUILTIN": "LED intégrée à la carte (broche 13 sur Uno et Nano).",
+    "RISING": "Interruption au passage de LOW à HIGH.", "FALLING": "Interruption au passage de HIGH à LOW.",
+    "CHANGE": "Interruption à chaque changement d'état.",
+}
+for _i in range(8):
+    CONST_DOC[f"A{_i}"] = f"Entrée analogique {_i} (utilisable aussi comme broche numérique)."
+
+
+@dataclass
+class InfoSymbole:
+    nom: str
+    genre: str  # var | fn | type | const
+    detail: str
+    chemin: str = ""
+    ligne: int = 0
+    doc: str = ""
+
+
+def _doc_autour(lignes: list[str], i: int) -> str:
+    """Commentaire au-dessus de la ligne i (// … ou /** … */), ou en fin de ligne."""
+    fin = lignes[i].split("//", 1)[1].strip() if "//" in lignes[i] else ""
+    bloc, j = [], i - 1
+    while j >= 0 and lignes[j].strip().startswith("//"):
+        bloc.insert(0, lignes[j].strip().lstrip("/").strip())
+        j -= 1
+    if not bloc and j >= 0 and lignes[j].strip().endswith("*/"):
+        while j >= 0:
+            bloc.insert(0, lignes[j].strip().strip("/*").strip())
+            if lignes[j].strip().startswith("/*"):
+                break
+            j -= 1
+    return " ".join(x for x in bloc if x and not x.startswith("@")) or fin
+
+
+def indexer(fichiers: dict[str, str]) -> dict[str, InfoSymbole]:
+    """Symboles de tous les fichiers, avec fichier, ligne et commentaire de documentation."""
+    res: dict[str, InfoSymbole] = {}
+    for chemin, code in fichiers.items():
+        lignes = code.split("\n")
+        propre = RE_COMMENTAIRES.sub(lambda m: " " * len(m.group(0)), code)
+
+        def ligne_de(pos):
+            return code.count("\n", 0, pos)
+
+        def ajouter(nom, genre, detail, pos):
+            i = ligne_de(pos)
+            info = InfoSymbole(nom, genre, detail, chemin, i + 1, _doc_autour(lignes, i))
+            ancien = res.get(nom)
+            if ancien is None or (not ancien.doc and info.doc) or (ancien.genre != "type" and genre == "type"):
+                res[nom] = info
+
+        for m in RE_DEFINE.finditer(code):
+            ajouter(m.group(1), "const", f"#define {m.group(1)} {(m.group(2) or '').strip()}"[:80], m.start())
+        for m in RE_TYPE.finditer(propre):
+            ajouter(m.group(2), "type", f"{m.group(1)} {m.group(2)}", m.start(2))
+        for s in analyser(code):  # fonctions et variables : on retrouve leur position
+            if s.genre in ("fn", "var") and s.nom not in res or (s.nom in res and res[s.nom].chemin == chemin
+                                                                  and res[s.nom].genre not in ("type", "const")):
+                m = re.search(rf"\b{re.escape(s.nom)}\b\s*(\(|=|;|\[|,|\))", propre)
+                if m:
+                    genre = s.genre
+                    if genre == "var" and RE_MAJUSCULES.match(s.nom) and "const" in s.detail:
+                        genre = "const"
+                    detail = s.detail if s.genre == "fn" else f"{s.detail} {s.nom}"
+                    if genre == "const":  # on montre la valeur : const uint8_t PIN_LED = 13
+                        detail = lignes[ligne_de(m.start())].split(";")[0].split("//")[0].strip()[:80]
+                    ajouter(s.nom, genre, detail, m.start())
+    return res
+
+
+def signature(nom: str, objet: str, index: dict) -> tuple[str, list[str], str] | None:
+    """(libellé, paramètres, description) de la fonction appelée, ou None."""
+    if objet and objet in MEMBRES and nom in MEMBRES[objet]:
+        sig = f"{objet}.{MEMBRES[objet][nom]}"
+        return sig, _params(sig), MEMBRES_DOC.get(nom, "")
+    info = index.get(nom)
+    if info and info.genre == "fn":
+        return info.detail, _params(info.detail), info.doc
+    if nom in ARDUINO_API:
+        sig = ARDUINO_API[nom]
+        return sig, _params(sig), ARDUINO_DOC.get(nom, ("", {}))[0]
+    return None
+
+
+def _params(sig: str) -> list[str]:
+    m = re.search(r"\((.*)\)", sig)
+    if not m or not m.group(1).strip():
+        return []
+    morceaux, prof, cour = [], 0, ""
+    for c in m.group(1):
+        if c in "(<":
+            prof += 1
+        elif c in ")>":
+            prof -= 1
+        if c == "," and prof == 0:
+            morceaux.append(cour.strip())
+            cour = ""
+        else:
+            cour += c
+    return morceaux + [cour.strip()]

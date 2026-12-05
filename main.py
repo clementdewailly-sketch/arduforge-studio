@@ -5,6 +5,7 @@ from PySide6.QtCore import QLibraryInfo, QLocale, QTimer, QTranslator
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from forge import animations
 from forge.main_window import FenetrePrincipale
 from forge.mise_a_jour import dossier_ressources
 
@@ -22,6 +23,7 @@ def main():
     traduction = QTranslator(app)  # boutons standard de Qt en français (Annuler, Oui…)
     if traduction.load(QLocale("fr_FR"), "qtbase", "_", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(traduction)
+    animations.installer(app)  # survols animés, infobulles plus réactives, fondus
     app.setWindowIcon(QIcon(str(dossier_ressources() / "arduforge.ico")))
     if "--auto-test" in sys.argv:
         auto_test(app)

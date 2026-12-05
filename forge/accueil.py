@@ -30,10 +30,17 @@ class DelegueCarte(QStyledItemDelegate):
         t = self.a.theme
         r = QRectF(opt.rect).adjusted(2, 4, -10, -4)
         selec = bool(opt.state & QStyle.StateFlag.State_Selected)
-        survol = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+        vue = opt.widget
+        survol = vue.survol.niveau(index) if vue is not None and hasattr(vue, "survol") else 0.0
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QColor(t["surface2"] if survol and not selec else t["surface"]))
+        fond = QColor(t["surface"])
+        if survol and not selec:  # fondu vers la couleur de survol
+            s2 = QColor(t["surface2"])
+            fond = QColor(round(fond.red() + (s2.red() - fond.red()) * survol),
+                          round(fond.green() + (s2.green() - fond.green()) * survol),
+                          round(fond.blue() + (s2.blue() - fond.blue()) * survol))
+        p.setBrush(fond)
         p.setPen(QColor(t["accent"] if selec else t["bordure"]))
         p.drawRoundedRect(r, 12, 12)
         x, largeur = r.left() + 18, r.width() - 36
@@ -91,7 +98,8 @@ class _Liste(QWidget):
             haut.addWidget(b)
         self.liste = QListWidget(objectName="explorateur")
         self.liste.setItemDelegate(DelegueCarte(accueil))
-        self.liste.setMouseTracking(True)
+        from .animations import SurvolListe
+        self.liste.survol = SurvolListe(self.liste)
         self.liste.setSpacing(2)
         self.liste.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.liste.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

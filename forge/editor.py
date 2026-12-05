@@ -1,11 +1,14 @@
 """Éditeur C++ : numéros de ligne, coloration syntaxique, indentation automatique."""
+import html
 import re
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QRect, QTimer, QRegularExpression, QSize, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QSyntaxHighlighter,
+from PySide6.QtGui import (QColor, QTextDocument, QFont, QFontDatabase, QPainter, QSyntaxHighlighter,
                            QTextCharFormat, QTextCursor, QTextFormat)
-from PySide6.QtWidgets import QMessageBox, QPlainTextEdit, QTextEdit, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
+
+from .animations import fondu_entree
 
 from . import theme as themes
 from .snippets import developper
@@ -123,9 +126,45 @@ class _ZoneNumeros(QWidget):
         self.editeur.peindre_numeros(event)
 
 
+class Infobulle(QFrame):
+    """Petite fiche flottante dans l'éditeur (aide aux paramètres, survol)."""
+
+    def __init__(self, parent):
+        super().__init__(parent, objectName="infobulle")
+        self.texte = QLabel(textFormat=Qt.TextFormat.RichText, wordWrap=True)
+        self.texte.setMaximumWidth(460)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.addWidget(self.texte)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def montrer(self, html_, x, y, au_dessus=False):
+        nouveau = not self.isVisible() or html_ != self.texte.text()
+        mesure = QTextDocument()
+        mesure.setDefaultFont(self.texte.font())
+        mesure.setHtml(html_)
+        self.texte.setFixedWidth(int(min(460, mesure.idealWidth() + 6)))  # largeur naturelle, retour à la ligne au-delà
+        self.texte.setText(html_)
+        self.adjustSize()
+        p = self.parentWidget()
+        x = max(4, min(x, p.width() - self.width() - 4))
+        y = y - self.height() - 6 if au_dessus else y + 6
+        if y < 2:
+            y = 2
+        self.move(x, y)
+        self.raise_()
+        if not self.isVisible():
+            self.show()
+            fondu_entree(self, 110)
+        elif nouveau:
+            self.update()
+
+
 class EditeurCode(QPlainTextEdit):
     modifie = Signal(bool)
     demande = Signal(str, str)  # consigne, extrait de code -> assistant
+    aller_definition = Signal(str, int)  # fichier, ligne (Ctrl+clic)
 
     def __init__(self, chemin: Path, theme="minuit", taille=11, famille="", parent=None):
         super().__init__(parent)
@@ -144,7 +183,14 @@ class EditeurCode(QPlainTextEdit):
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 2)
         self.coloration = ColorationCpp(self.document(), self.theme)
         self.raccourcis_fn = lambda: {}  # {déclencheur: code}, fourni par la fenêtre
-        self.sources_fn = lambda: []  # textes des autres fichiers du projet, fourni par la fenêtre
+        self.fichiers_fn = lambda: {}  # {chemin: texte} des fichiers du projet, fourni par la fenêtre
+        self._index: dict = {}  # symboles du projet (fiche au survol, aide aux paramètres)
+        self.infobulle = Infobulle(self.viewport())
+        self.survol = Infobulle(self.viewport())
+        self._pos_souris = None
+        self.minuteur_survol = QTimer(self, singleShot=True, interval=420, timeout=self._fiche_survol)
+        self.setMouseTracking(True)
+        self.cursorPositionChanged.connect(self._aide_parametres)
         self.completer = compl.creer_completer(self, lambda: self.theme)
         self.completer.setWidget(self)
         self.completer.activated[QModelIndex].connect(self._completion_choisie)
@@ -155,7 +201,7 @@ class EditeurCode(QPlainTextEdit):
         self._mode = ""
         self.textChanged.connect(self._recopie_directe)
         # coloration de tes symboles, recalculée peu après chaque modification
-        self.minuteur_symboles = QTimer(self, singleShot=True, interval=700, timeout=self.maj_symboles)
+        self.minuteur_symboles = QTimer(self, singleShot=True, interval=400, timeout=self.maj_symboles)
         self.textChanged.connect(self.minuteur_symboles.start)
         self.minuteur_symboles.start()
 
@@ -442,8 +488,160 @@ class EditeurCode(QPlainTextEdit):
         self._champs, self._champ = [], -1
         self._surligner_ligne()
 
+    def _fichiers(self) -> dict:
+        """Tous les fichiers du projet, ce fichier-ci avec son texte en cours d'édition."""
+        f = {k: v for k, v in self.fichiers_fn().items() if k != str(self.chemin)}
+        f[str(self.chemin)] = self.toPlainText()
+        return f
+
+    def sources_fn(self) -> list[str]:
+        return [v for k, v in self.fichiers_fn().items() if k != str(self.chemin)]
+
     def maj_symboles(self):
-        self.coloration.definir_symboles(compl.couleurs_symboles([*self.sources_fn(), self.toPlainText()]))
+        fichiers = self._fichiers()
+        self._index = compl.indexer(fichiers)
+        self.coloration.definir_symboles(compl.couleurs_symboles(list(fichiers.values())))
+
+    # --- aide aux paramètres (dans les parenthèses d'un appel) ---------------
+    def _appel_en_cours(self):
+        """(objet, fonction, n° du paramètre) de l'appel où se trouve le curseur, ou None."""
+        c = self.textCursor()
+        bloc = c.block()
+        texte = bloc.text()[: c.positionInBlock()]
+        for _ in range(6):  # appel écrit sur plusieurs lignes
+            bloc = bloc.previous()
+            if not bloc.isValid():
+                break
+            texte = bloc.text() + "\n" + texte
+        texte = re.sub(r'"(?:\\.|[^"\\])*"', '""', texte)  # les chaînes ne comptent pas
+        prof, virgules = 0, 0
+        for i in range(len(texte) - 1, -1, -1):
+            ch = texte[i]
+            if ch in ")]}":
+                prof += 1
+            elif ch in "[{":
+                if prof == 0:
+                    return None
+                prof -= 1
+            elif ch == "(":
+                if prof == 0:
+                    m = re.search(r"(?:(\w+)\s*\.\s*)?(\w+)\s*$", texte[:i])
+                    if not m or m.group(2) in ("if", "while", "for", "switch", "return", "sizeof"):
+                        return None
+                    return m.group(1) or "", m.group(2), virgules
+                prof -= 1
+            elif ch == "," and prof == 0:
+                virgules += 1
+            elif ch == ";" and prof == 0:
+                return None
+        return None
+
+    def _aide_parametres(self):
+        appel = self._appel_en_cours()
+        sig = compl.signature(appel[1], appel[0], self._index) if appel else None
+        if not sig:
+            self.infobulle.hide()
+            return
+        libelle, params, doc = sig
+        n = appel[2]
+        t = self.theme
+        html_ = html.escape(libelle)
+        if 0 <= n < len(params):  # paramètre en cours de saisie en évidence
+            p = html.escape(params[n])
+            html_ = html_.replace(p, f"<span style='color:{t['accent']};font-weight:700'>{p}</span>", 1)
+            nom_p = params[n].split()[-1] if params[n].split() else params[n]
+            aide = compl.ARDUINO_DOC.get(appel[1], ("", {}))[1].get(params[n]) or \
+                compl.ARDUINO_DOC.get(appel[1], ("", {}))[1].get(nom_p)
+            if aide:
+                html_ += f"<br><span style='color:{t['texte2']}'>{html.escape(params[n])} : {html.escape(aide)}</span>"
+        elif params:
+            html_ += f"<br><span style='color:{t['erreur']}'>Trop de paramètres : {len(params)} attendu(s)</span>"
+        if doc:
+            html_ += f"<br><span style='color:{t['texte3']}'>{html.escape(doc)}</span>"
+        r = self.cursorRect()
+        self.infobulle.montrer(f"<span style=\"font-family:'{self.font().family()}'\">{html_}</span>",
+                               r.left(), r.top(), au_dessus=True)
+
+    # --- fiche au survol, Ctrl+clic ----------------------------------------
+    def _mot_a(self, pos):
+        c = self.cursorForPosition(pos)
+        c.select(QTextCursor.SelectionType.WordUnderCursor)
+        mot = c.selectedText()
+        if not re.fullmatch(r"[A-Za-z_]\w*", mot or ""):
+            return None, ""
+        avant = c.block().text()[: c.selectionStart() - c.block().position()]
+        m = re.search(r"(\w+)\s*\.\s*$", avant)
+        return mot, (m.group(1) if m else "")
+
+    def _fiche(self, mot, objet) -> str | None:
+        t = self.theme
+        gris = f"color:{t['texte2']}"
+        info = self._index.get(mot) if not objet else None
+        if info:
+            libelle = {"fn": "fonction", "var": "variable", "type": "type", "const": "constante"}[info.genre]
+            fichier = info.chemin.replace("\\", "/").rsplit("/", 1)[-1]
+            html_ = (f"<code><b>{html.escape(info.detail)}</b></code><br><span style='{gris}'>{libelle} · "
+                     f"{html.escape(fichier)}, ligne {info.ligne}</span>")
+            if info.doc:
+                html_ += f"<br>{html.escape(info.doc)}"
+            return html_ + f"<br><span style='color:{t['texte3']}'>Ctrl+clic : aller à la définition</span>"
+        if objet in compl.MEMBRES and mot in compl.MEMBRES[objet]:
+            return (f"<code><b>{html.escape(objet)}.{html.escape(compl.MEMBRES[objet][mot])}</b></code>"
+                    + (f"<br>{html.escape(compl.MEMBRES_DOC[mot])}" if mot in compl.MEMBRES_DOC else ""))
+        if mot in compl.ARDUINO_API:
+            desc, params = compl.ARDUINO_DOC.get(mot, ("", {}))
+            html_ = f"<code><b>{html.escape(compl.ARDUINO_API[mot])}</b></code><br><span style='{gris}'>fonction Arduino</span>"
+            if desc:
+                html_ += f"<br>{html.escape(desc)}"
+            for p, d in params.items():
+                html_ += f"<br><span style='{gris}'>• <code>{html.escape(p)}</code> : {html.escape(d)}</span>"
+            return html_
+        if mot in compl.CONST_DOC:
+            return f"<code><b>{mot}</b></code><br><span style='{gris}'>constante Arduino</span><br>{html.escape(compl.CONST_DOC[mot])}"
+        return None
+
+    def mouseMoveEvent(self, e):
+        super().mouseMoveEvent(e)
+        self._pos_souris = e.position().toPoint()
+        if self.survol.isVisible():
+            mot, _ = self._mot_a(self._pos_souris)
+            if mot != getattr(self, "_mot_survol", None):
+                self.survol.hide()
+        self.minuteur_survol.start()
+
+    def _fiche_survol(self):
+        if self._pos_souris is None or not self.viewport().underMouse():
+            return
+        mot, objet = self._mot_a(self._pos_souris)
+        fiche = self._fiche(mot, objet) if mot else None
+        if not fiche:
+            self.survol.hide()
+            return
+        self._mot_survol = mot
+        self.survol.montrer(fiche, self._pos_souris.x() + 8, self._pos_souris.y() + 14)
+
+    def leaveEvent(self, e):
+        self.minuteur_survol.stop()
+        self.survol.hide()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        self.survol.hide()
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier and e.button() == Qt.MouseButton.LeftButton:
+            mot, objet = self._mot_a(e.position().toPoint())
+            info = self._index.get(mot) if mot and not objet else None
+            if info:
+                if info.chemin == str(self.chemin):
+                    self.aller_ligne(info.ligne)
+                else:
+                    self.aller_definition.emit(info.chemin, info.ligne)
+                return
+        super().mousePressEvent(e)
+
+    def wheelEvent(self, e):
+        self.survol.hide()
+        self.infobulle.hide()
+        super().wheelEvent(e)
 
     # --- complétion ---------------------------------------------------------
     def _completer(self, force=False):

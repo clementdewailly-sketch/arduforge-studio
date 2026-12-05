@@ -9,9 +9,10 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QFileDialog, QFontComboBox, QFormLayout, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
-                               QSpinBox, QVBoxLayout, QWidget)
+                               QSpinBox, QTabWidget, QVBoxLayout, QWidget, QComboBox)
 
 from .cli import URL_ESP32, URL_ESP8266
+from . import animations
 from . import theme as themes
 from .project import nom_valide
 
@@ -235,12 +236,21 @@ class DialogueApparence(QDialog):
         self.police.setCurrentFont(QFont(self.initial[2]) if self.initial[2]
                                    else QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.taille = QSpinBox(minimum=7, maximum=32, value=self.initial[1], suffix=" pt")
+        self.anim = QComboBox()
+        for cle, (nom, _) in animations.NIVEAUX.items():
+            self.anim.addItem(nom, cle)
+        self.anim_initial = reglages.value("animations", "completes")
+        self.anim.setCurrentIndex(max(0, self.anim.findData(self.anim_initial)))
+        self.anim.currentIndexChanged.connect(
+            lambda: animations.definir(self.anim.currentData(), themes.get(self._cle())))
         f = QFormLayout()
         f.addRow("Police du code :", self.police)
         f.addRow("Taille :", self.taille)
+        f.addRow("Animations :", self.anim)
 
-        v = QVBoxLayout(self)
-        v.setContentsMargins(20, 18, 20, 16)
+        general = QWidget()
+        v = QVBoxLayout(general)
+        v.setContentsMargins(4, 12, 4, 4)
         v.setSpacing(10)
         v.addWidget(QLabel("THÈME", objectName="section"))
         v.addWidget(self.liste)
@@ -251,7 +261,16 @@ class DialogueApparence(QDialog):
         v.addSpacing(8)
         v.addWidget(QLabel("ÉDITEUR", objectName="section"))
         v.addLayout(f)
-        v.addWidget(_boutons(self))
+        v.addStretch()
+
+        self.presets_initiaux = dict(themes.PRESETS_ACTIFS)
+        onglets = QTabWidget()
+        onglets.addTab(general, "Général")
+        onglets.addTab(self._page_presets(), "Couleurs du code")
+        racine = QVBoxLayout(self)
+        racine.setContentsMargins(20, 18, 20, 16)
+        racine.addWidget(onglets)
+        racine.addWidget(_boutons(self, self._valider))
 
         self.liste.currentItemChanged.connect(lambda *_: self._apercu())
         self.police.currentFontChanged.connect(lambda *_: self._apercu())
@@ -286,6 +305,7 @@ class DialogueApparence(QDialog):
     def _apercu(self):
         self._maj_boutons()
         self.appliquer_fn(*self._valeurs())
+        self._maj_apercu_code()
 
     def _personnaliser(self):
         d = DialogueCouleurs(self._cle(), lambda cle: self.appliquer_fn(*self._valeurs(cle)), self)
@@ -301,7 +321,102 @@ class DialogueApparence(QDialog):
             self._remplir(themes.DEFAUT)
             self._apercu()
 
+    # --- presets par catégorie --------------------------------------------
+    APERCU_CODE = ('#include <Wire.h>\n'
+                   'const uint8_t PIN_LED = 13;   // broche de la LED\n'
+                   'class Capteur { public: float lire(); };\n'
+                   'Capteur capteur;\n'
+                   'float seuil = 28.5;\n\n'
+                   'void alerter(bool fort) {\n'
+                   '  if (capteur.lire() > seuil) {\n'
+                   '    digitalWrite(PIN_LED, HIGH);\n'
+                   '    Serial.println("Trop chaud !");\n'
+                   '  }\n'
+                   '}')
+
+    def _page_presets(self):
+        from .editor import ColorationCpp
+        page = QWidget()
+        grille = QGridLayout()
+        grille.setHorizontalSpacing(12)
+        grille.setVerticalSpacing(6)
+        self.combos_presets = {}
+        for i, (cat, nom) in enumerate(themes.NOMS_CATEGORIES.items()):
+            cb = QComboBox(iconSize=QSize(28, 16))
+            cb.addItem("Couleur du thème", "")
+            for pid, libelle, sombre, clair in themes.PRESETS[cat]:
+                cb.addItem(QIcon(self._pastille(sombre, clair)), libelle, pid)
+            cb.setCurrentIndex(max(0, cb.findData(themes.PRESETS_ACTIFS.get(cat, ""))))
+            cb.currentIndexChanged.connect(self._maj_presets)
+            self.combos_presets[cat] = cb
+            grille.addWidget(QLabel(nom), i % 6, (i // 6) * 2)
+            grille.addWidget(cb, i % 6, (i // 6) * 2 + 1)
+        b_reset = QPushButton("Tout remettre aux couleurs du thème")
+        b_reset.clicked.connect(lambda: [cb.setCurrentIndex(0) for cb in self.combos_presets.values()])
+
+        self.apercu_code = QPlainTextEdit(self.APERCU_CODE, readOnly=True)
+        self.apercu_code.setFixedHeight(262)
+        self.coloration_apercu = ColorationCpp(self.apercu_code.document(), themes.get(self._cle()))
+        self.coloration_apercu.definir_symboles({"PIN_LED": "constante", "Capteur": "classe", "capteur": "variable",
+                                                 "seuil": "variable", "alerter": "fonction", "lire": "fonction",
+                                                 "fort": "variable"})
+        v = QVBoxLayout(page)
+        v.setContentsMargins(4, 12, 4, 4)
+        v.addWidget(QLabel("Chaque catégorie garde sa couleur quel que soit le thème choisi. "
+                           "Pastille : version thème sombre | thème clair.", objectName="discret", wordWrap=True))
+        v.addLayout(grille)
+        v.addWidget(b_reset, 0, Qt.AlignmentFlag.AlignLeft)
+        v.addWidget(QLabel("APERÇU", objectName="section"))
+        v.addWidget(self.apercu_code)
+        v.addStretch()
+        self._maj_apercu_code()
+        return page
+
+    @staticmethod
+    def _pastille(sombre, clair):
+        pm = QPixmap(28, 16)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#1b1f27"))
+        p.drawRoundedRect(0, 0, 14, 16, 3, 3)
+        p.setBrush(QColor("#f5f5f2"))
+        p.drawRoundedRect(14, 0, 14, 16, 3, 3)
+        p.setBrush(QColor(sombre))
+        p.drawEllipse(3, 4, 8, 8)
+        p.setBrush(QColor(clair))
+        p.drawEllipse(17, 4, 8, 8)
+        p.end()
+        return pm
+
+    def _choix_presets(self):
+        return {cat: cb.currentData() for cat, cb in self.combos_presets.items() if cb.currentData()}
+
+    def _maj_presets(self):
+        themes.definir_presets(self._choix_presets())
+        self._apercu()
+
+    def _maj_apercu_code(self):
+        if not hasattr(self, "apercu_code"):
+            return
+        t = themes.get(self._cle())
+        self.apercu_code.setStyleSheet(f"QPlainTextEdit {{ background:{t['editeur']}; color:{t['texte']};"
+                                       f" border:1px solid {t['bordure']}; border-radius:6px; padding:6px; }}")
+        f = QFont(self.police.currentFont().family())
+        f.setPointSize(self.taille.value())
+        self.apercu_code.setFont(f)
+        self.coloration_apercu.appliquer_theme(t)
+        self.coloration_apercu.rehighlight()
+
+    def _valider(self):
+        self.r.setValue("presets", json.dumps(self._choix_presets()))
+        self.r.setValue("animations", self.anim.currentData())
+        self.accept()
+
     def reject(self):
+        themes.definir_presets(self.presets_initiaux)
+        animations.definir(self.anim_initial, themes.get(self.initial[0]))
         self.appliquer_fn(*self.initial)
         super().reject()
 
@@ -316,7 +431,7 @@ class DialogueCouleurs(QDialog):
         self.setWindowTitle("Personnaliser les couleurs")
         self.apercu_fn = apercu_fn
         self.cle = base if base.startswith("perso_") else None  # modifier un perso, ou en créer un
-        self.t = dict(themes.get(base))
+        self.t = dict(themes.get(base, presets=False))
         if not self.cle:
             self.t["titre"] = f"{self.t['titre']} perso"
         self.boutons_c: dict[str, QPushButton] = {}
