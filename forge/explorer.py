@@ -229,6 +229,14 @@ class Explorateur(QWidget):
             b = QToolButton(text=texte, objectName="lien", toolTip=aide)
             b.clicked.connect(lambda _=False, c=cle: self.action.emit(c, None))
             boutons.addWidget(b)
+        importer = QToolButton(text="Importer ▾", objectName="lien", toolTip="Ajouter un module venu d'ailleurs",
+                               popupMode=QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu_imp = QMenu(importer)
+        menu_imp.addAction("Depuis ma bibliothèque de modules…", lambda: self.action.emit("importer_biblio", None))
+        menu_imp.addAction("Depuis des fichiers du PC (.h / .cpp)…",
+                           lambda: self.action.emit("importer_fichiers", None))
+        importer.setMenu(menu_imp)
+        boutons.insertWidget(1, importer)
         boutons.addStretch()
         cv.addLayout(boutons)
 
@@ -419,11 +427,15 @@ class Explorateur(QWidget):
             paire = fichier_associe(f)
             if paire:
                 menu.addAction(f"Ouvrir {paire.name}", lambda: self.ouvrir.emit(paire))
+            menu.addAction("Copier dans ma bibliothèque de modules…", lambda: self.action.emit("vers_biblio", f))
             menu.addSeparator()
             menu.addAction("Déplacer vers la corbeille du projet", lambda: self.action.emit("supprimer", f))
         else:
             menu.addAction("＋ Nouveau module (.h + .cpp)", lambda: self.action.emit("nouveau_module", None))
             menu.addAction("＋ Nouveau fichier", lambda: self.action.emit("nouveau_fichier", None))
+            menu.addAction("Importer depuis ma bibliothèque…", lambda: self.action.emit("importer_biblio", None))
+            menu.addAction("Importer des fichiers du PC…", lambda: self.action.emit("importer_fichiers", None))
+            menu.addSeparator()
             menu.addAction("＋ Nouveau projet", lambda: self.action.emit("nouveau_projet", None))
         menu.exec(self.arbre.viewport().mapToGlobal(pos))
 
@@ -451,11 +463,24 @@ class BarreContexte(QFrame):
         h.addWidget(self.paire)
 
     def definir(self, projet, f: Path | None, t: dict):
-        if not projet or not f:
+        if not f:
             self.hide()
             return
         self.show()
         self.badge.setPixmap(icone_badge(f.suffix, t).pixmap(30, 18))
+        if projet is None or projet.chemin not in f.parents:  # fichier de la bibliothèque (hors projet)
+            dans_biblio = "_Modules" in f.parts
+            parts = (["Bibliothèque", f.parent.name, f.name] if dans_biblio else [f.parent.name, f.name])
+            sep = f'<span style="color:{t["texte3"]}">&nbsp;›&nbsp;</span>'
+            self.chemin.setText(sep.join(f'<span style="color:{t["texte2"]}">{p}</span>' for p in parts[:-1])
+                                + sep + f'<b style="color:{t["texte"]}">{parts[-1]}</b>')
+            self.role.setText("Module de ta bibliothèque — les projets qui l'ont ajouté gardent leur propre copie"
+                              if dans_biblio else "Fichier hors projet")
+            self._cible = fichier_associe(f)
+            self.paire.setVisible(self._cible is not None)
+            if self._cible:
+                self.paire.setText(f"⇄  {self._cible.name}")
+            return
         parts = [projet.nom, *f.relative_to(projet.chemin).parts]
         sep = f'<span style="color:{t["texte3"]}">&nbsp;›&nbsp;</span>'
         self.chemin.setText(sep.join(f'<span style="color:{t["texte2"]}">{p}</span>' for p in parts[:-1])

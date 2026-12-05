@@ -88,13 +88,19 @@ class ArduinoCli(QObject):
         tampon = []
 
         def lire_out():
-            txt = bytes(proc.readAllStandardOutput()).decode("utf-8", "replace")
+            try:
+                txt = bytes(proc.readAllStandardOutput()).decode("utf-8", "replace")
+            except RuntimeError:  # processus déjà détruit (fermeture de l'appli)
+                return
             tampon.append(txt)
             if diffuser and txt:
                 self.sortie.emit(txt, "out")
 
         def lire_err():
-            txt = bytes(proc.readAllStandardError()).decode("utf-8", "replace")
+            try:
+                txt = bytes(proc.readAllStandardError()).decode("utf-8", "replace")
+            except RuntimeError:
+                return
             if txt:
                 self.sortie.emit(txt, "err")
 
@@ -111,10 +117,13 @@ class ArduinoCli(QObject):
             lire_err()
             ok = statut == QProcess.ExitStatus.NormalExit and code == 0
             self._proc = None
-            self.occupe.emit(False)
-            proc.deleteLater()
-            if fin:
-                fin(ok, "".join(tampon))
+            try:
+                self.occupe.emit(False)
+                proc.deleteLater()
+                if fin:
+                    fin(ok, "".join(tampon))
+            except RuntimeError:  # appli en cours de fermeture : plus rien à mettre à jour
+                pass
 
         def erreur(err):
             if err == QProcess.ProcessError.FailedToStart:
@@ -137,6 +146,7 @@ class ArduinoCli(QObject):
     def arreter(self):
         if self._proc is not None:
             self._proc.kill()
+            self._proc.waitForFinished(3000)
 
     # --- commandes prêtes à l'emploi --------------------------------------
     def lister_ports(self, fin):

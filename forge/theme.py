@@ -228,6 +228,7 @@ QComboBox#selecteurProjet { background: transparent; border: none; font-size: 16
 QLabel#puce { background: $accent_doux; color: $accent; border-radius: 9px; padding: 3px 10px; font-size: 11px; }
 QToolButton#lien { color: $accent; padding: 4px 8px; border-radius: 6px; }
 QToolButton#lien:hover { background: $accent_doux; }
+QToolButton#lien::menu-indicator { image: none; width: 0; }
 QFrame#bandeau { background: $accent_doux; border-bottom: 1px solid $bordure; }
 QFrame#bandeau QLabel { color: $texte; }
 QPushButton#lienBandeau { background: transparent; border: none; color: $accent; padding: 6px 10px; }
@@ -237,12 +238,14 @@ QTreeView#explorateur { background: $fond; selection-background-color: transpare
 QTreeView#explorateur::item, QTreeView#explorateur::item:hover, QTreeView#explorateur::item:selected,
 QTreeView#explorateur::branch:selected, QTreeView#explorateur::branch:hover { background: transparent; }
 QPushButton#pastille { border-radius: 6px; padding: 0; }
+QListView#completion { background: $surface; border: 1px solid $bordure; border-radius: 8px; padding: 4px; }
 QTreeView#raccourcis { show-decoration-selected: 0; }
 QTreeView#raccourcis::branch { background: transparent; }
 
 QPlainTextEdit { background: $surface; color: $texte; border: none;
                  selection-background-color: $selection; selection-color: $texte; }
 QLabel#discret { color: $texte2; }
+QLabel#grandTitre { color: $texte; font-size: 22px; font-weight: 800; }
 QLabel#section { color: $texte2; font-size: 11px; font-weight: 600; }
 
 QCheckBox { spacing: 8px; color: $texte; }

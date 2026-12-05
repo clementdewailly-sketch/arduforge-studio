@@ -50,6 +50,25 @@ L'installateur `.exe` est construit automatiquement par GitHub (voir `MISE_EN_PL
 - Noms de fichiers validés (pas de `..`, pas de noms réservés Windows), écritures atomiques.
 - Aucune commande passée par un shell ; délais maximum sur chaque opération.
 
+## Complétion automatique
+
+Pendant la frappe, une liste propose tes variables, fonctions, constantes et classes (de tous les fichiers
+du projet), l'API Arduino avec ses paramètres, les mots-clés C++ et les raccourcis de code.
+**Tab / Entrée** = valider, **↑ ↓** = choisir, **Échap** = fermer, **Ctrl+Espace** = ouvrir à la demande.
+Après `Serial.` ou `Wire.`, la liste montre leurs fonctions.
+
+## Accueil : projets et bibliothèque de modules
+
+**⌂ Accueil** (Ctrl+Maj+O) ouvre le menu principal en plein écran :
+- **Projets** : nouveau, ouvrir, renommer (dossier et .ino renommés ensemble), dupliquer, importer un sketch
+  existant (copie), supprimer (vers `.corbeille`).
+- **Modules** : ta bibliothèque de modules `.h` / `.cpp` hors projets (dossier `_Modules` du dossier des projets).
+  « Ajouter au projet » copie le module dans le projet ouvert et peut ajouter le `#include`.
+
+Dans l'explorateur, **Importer ▾** ajoute un module depuis la bibliothèque ou depuis des fichiers du PC ;
+clic droit sur un fichier → **Copier dans ma bibliothèque de modules**. Les fichiers sont vérifiés
+(code texte, noms valides) et rien n'est remplacé sans confirmation (l'ancien part dans la corbeille).
+
 ## Raccourcis de code
 
 Panneau **Raccourcis** (Ctrl+J, ou bouton { } Raccourcis) : 31 morceaux de code prêts à l'emploi

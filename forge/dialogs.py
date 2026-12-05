@@ -1,4 +1,5 @@
 """Boîtes de dialogue."""
+import html as html_mod
 import json
 from pathlib import Path
 
@@ -550,3 +551,53 @@ class DialogueIphone(QDialog):
             self.partage.jeton = self.partage.nouveau_jeton()
             self.r.setValue("partage_jeton", self.partage.jeton)
             self._maj()
+
+
+class DialogueModule(QDialog):
+    """Nouveau module de la bibliothèque (ou nom d'un module importé)."""
+
+    def __init__(self, titre, nom="", description="", avec_cpp=True, choix_cpp=True, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(titre)
+        self.nom = QLineEdit(nom, placeholderText="ex : Capteur, Moteur, Ecran")
+        self.desc = QLineEdit(description, placeholderText="À quoi sert ce module ?")
+        self.avec_cpp = QCheckBox("Créer aussi le fichier .cpp", checked=avec_cpp)
+        self.erreur = QLabel(styleSheet="color:#ef4444")
+        f = QFormLayout(self)
+        f.addRow("Nom :", self.nom)
+        f.addRow("Description :", self.desc)
+        if choix_cpp:
+            f.addRow("", self.avec_cpp)
+        f.addRow(self.erreur)
+        f.addRow(_boutons(self, self._valider))
+        self.setMinimumWidth(420)
+
+    def _valider(self):
+        if not nom_valide(self.nom.text().strip()):
+            self.erreur.setText("Lettres, chiffres et _ uniquement ; commence par une lettre.")
+            return
+        self.accept()
+
+
+class DialogueAjoutModule(QDialog):
+    """Confirmation avant de copier des fichiers dans le projet."""
+
+    def __init__(self, titre, projet_nom, fichiers, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(titre)
+        liste = "".join(f"<li><code>{html_mod.escape(Path(x).name)}</code></li>" for x in fichiers)
+        info = QLabel(f"Copier dans <b>{html_mod.escape(projet_nom)}</b> :<ul>{liste}</ul>", wordWrap=True)
+        self.dans_src = QCheckBox("Placer dans le dossier src/")
+        entetes = [Path(x) for x in fichiers if Path(x).suffix in (".h", ".hpp")]
+        self.inclure = QCheckBox(f"Ajouter #include \"{entetes[0].name}\" au programme principal"
+                                 if entetes else "", checked=bool(entetes))
+        self.inclure.setVisible(bool(entetes))
+        note = QLabel("Une sauvegarde du projet est faite avant. Les fichiers copiés deviennent "
+                      "indépendants de leur source.", objectName="discret", wordWrap=True)
+        v = QVBoxLayout(self)
+        for w in (info, self.dans_src, self.inclure, note):
+            v.addWidget(w)
+        b = _boutons(self)
+        b.button(QDialogButtonBox.StandardButton.Ok).setText("Ajouter au projet")
+        v.addWidget(b)
+        self.setMinimumWidth(440)

@@ -1,0 +1,284 @@
+"""Page Accueil : gestion des projets et de la bibliothèque de modules."""
+import datetime
+
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+                               QStackedWidget, QStyle, QStyledItemDelegate, QTabBar, QVBoxLayout, QWidget)
+
+from . import __version__
+from . import theme as themes
+from .explorer import dessiner_badge
+
+R_CHEMIN, R_TITRE, R_SOUS, R_META, R_BADGES, R_PUCE = (Qt.ItemDataRole.UserRole + i for i in range(6))
+
+
+def _quand(ts: float) -> str:
+    d = datetime.datetime.fromtimestamp(ts)
+    return f"aujourd'hui {d:%H:%M}" if d.date() == datetime.date.today() else f"le {d:%d/%m/%Y}"
+
+
+class DelegueCarte(QStyledItemDelegate):
+    def __init__(self, accueil):
+        super().__init__(accueil)
+        self.a = accueil
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), 86)
+
+    def paint(self, p: QPainter, opt, index):
+        t = self.a.theme
+        r = QRectF(opt.rect).adjusted(2, 4, -10, -4)
+        selec = bool(opt.state & QStyle.StateFlag.State_Selected)
+        survol = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(QColor(t["surface2"] if survol and not selec else t["surface"]))
+        p.setPen(QColor(t["accent"] if selec else t["bordure"]))
+        p.drawRoundedRect(r, 12, 12)
+        x, largeur = r.left() + 18, r.width() - 36
+        base = QFont(opt.font)
+
+        def ecrire(y, h, texte, couleur, taille=None, gras=False, align=Qt.AlignmentFlag.AlignLeft, xx=None, w=None):
+            f = QFont(base)
+            if taille:
+                f.setPixelSize(taille)
+            f.setBold(gras)
+            p.setFont(f)
+            p.setPen(QColor(couleur))
+            zone = QRectF(xx if xx is not None else x, y, w if w is not None else largeur, h)
+            p.drawText(zone, align | Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(texte, Qt.TextElideMode.ElideRight, int(zone.width())))
+            return p.fontMetrics().horizontalAdvance(texte)
+
+        w = ecrire(r.top() + 10, 24, index.data(R_TITRE) or "", t["texte"], 15, True)
+        # badges (fichiers) ou puce (carte) à droite du titre
+        bx = x + w + 12
+        for ext in index.data(R_BADGES) or []:
+            dessiner_badge(p, QRectF(bx, r.top() + 14, 32, 17), ext, t)
+            bx += 37
+        puce = index.data(R_PUCE)
+        if puce:
+            f = QFont(base)
+            f.setPixelSize(11)
+            f.setBold(True)
+            p.setFont(f)
+            lp = p.fontMetrics().horizontalAdvance(puce) + 18
+            zone = QRectF(r.right() - lp - 16, r.top() + 13, lp, 20)
+            fond = QColor(t["accent"])
+            fond.setAlphaF(0.16)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(fond)
+            p.drawRoundedRect(zone, 10, 10)
+            p.setPen(QColor(t["accent"]))
+            p.drawText(zone, Qt.AlignmentFlag.AlignCenter, puce)
+        ecrire(r.top() + 35, 20, index.data(R_SOUS) or "—", t["texte2"], 13)
+        ecrire(r.top() + 55, 18, index.data(R_META) or "", t["texte3"], 11)
+        p.restore()
+
+
+class _Liste(QWidget):
+    """Barre (recherche + boutons) + liste de cartes + barre d'actions sur la sélection."""
+    selection_changee = Signal()
+
+    def __init__(self, accueil, aide_recherche, boutons_haut, boutons_bas):
+        super().__init__()
+        self.recherche = QLineEdit(placeholderText=aide_recherche, clearButtonEnabled=True)
+        self.recherche.textChanged.connect(self.filtrer)
+        haut = QHBoxLayout()
+        haut.addWidget(self.recherche, 1)
+        for b in boutons_haut:
+            haut.addWidget(b)
+        self.liste = QListWidget(objectName="explorateur")
+        self.liste.setItemDelegate(DelegueCarte(accueil))
+        self.liste.setMouseTracking(True)
+        self.liste.setSpacing(2)
+        self.liste.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.liste.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.liste.currentItemChanged.connect(lambda *_: self.selection_changee.emit())
+        self.vide = QLabel(objectName="discret", alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        bas = QHBoxLayout()
+        bas.addStretch()
+        for b in boutons_bas:
+            bas.addWidget(b)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
+        v.addLayout(haut)
+        v.addWidget(self.liste, 1)
+        v.addWidget(self.vide)
+        v.addLayout(bas)
+
+    def courant(self):
+        it = self.liste.currentItem()
+        return it.data(R_CHEMIN) if it and not it.isHidden() else None
+
+    def filtrer(self):
+        mots = self.recherche.text().lower().split()
+        visibles = 0
+        for i in range(self.liste.count()):
+            it = self.liste.item(i)
+            texte = f"{it.data(R_TITRE)} {it.data(R_SOUS)} {it.data(R_PUCE)}".lower()
+            it.setHidden(not all(m in texte for m in mots))
+            visibles += not it.isHidden()
+        self.vide.setVisible(visibles == 0)
+        self.selection_changee.emit()
+
+
+class Accueil(QWidget):
+    """Émet `action(nom, chemin)` ; la fenêtre principale fait le travail."""
+    action = Signal(str, object)
+
+    def __init__(self, icone: QIcon, parent=None):
+        super().__init__(parent)
+        self.theme = themes.get(themes.DEFAUT)
+        self.projet_courant = None
+        self.objets: dict[str, object] = {}
+
+        # --- en-tête -------------------------------------------------------
+        logo = QLabel()
+        logo.setPixmap(icone.pixmap(48, 48))
+        titre = QLabel("ArduForge Studio", objectName="grandTitre")
+        version = QLabel(f"Version {__version__}", objectName="discret")
+        bloc = QVBoxLayout()
+        bloc.setSpacing(0)
+        bloc.addWidget(titre)
+        bloc.addWidget(version)
+        self.retour = QPushButton("← Retour à l'éditeur")
+        self.retour.clicked.connect(lambda: self.action.emit("editeur", None))
+        entete = QHBoxLayout()
+        entete.addWidget(logo)
+        entete.addSpacing(10)
+        entete.addLayout(bloc)
+        entete.addStretch()
+        entete.addWidget(self.retour)
+
+        self.onglets = QTabBar(documentMode=True, expanding=False)
+        self.onglets.addTab("Projets")
+        self.onglets.addTab("Modules")
+        self.pages = QStackedWidget()
+        self.onglets.currentChanged.connect(self.pages.setCurrentIndex)
+
+        # --- page Projets ----------------------------------------------------
+        def bouton(texte, action, defaut=False, aide=""):
+            b = QPushButton(texte, toolTip=aide)
+            b.setDefault(defaut)
+            b.clicked.connect(lambda: self._agir(action))
+            return b
+
+        self.boutons_projet = [bouton("Ouvrir", "ouvrir_projet", True), bouton("Renommer…", "renommer_projet"),
+                               bouton("Dupliquer…", "dupliquer_projet"), bouton("Dossier", "dossier_projet"),
+                               bouton("Supprimer…", "supprimer_projet")]
+        self.projets = _Liste(self, "Rechercher un projet…",
+                              [bouton("＋ Nouveau projet", "nouveau_projet"),
+                               bouton("Importer un projet…", "importer_projet",
+                                      aide="Copier ici un dossier de sketch Arduino existant")],
+                              self.boutons_projet)
+        self.projets.liste.itemDoubleClicked.connect(lambda _: self._agir("ouvrir_projet"))
+        self.projets.selection_changee.connect(self._maj_boutons)
+
+        # --- page Modules ----------------------------------------------------
+        self.b_ajouter = bouton("Ajouter au projet", "ajouter_module", True)
+        self.boutons_module = [self.b_ajouter, bouton("Modifier", "modifier_module"),
+                               bouton("Dossier", "dossier_module"), bouton("Supprimer…", "supprimer_module")]
+        explication = QLabel("Ta bibliothèque personnelle : des modules .h / .cpp réutilisables dans tous tes "
+                             "projets. « Ajouter au projet » en copie les fichiers dans le projet ouvert.",
+                             objectName="discret", wordWrap=True)
+        self.modules = _Liste(self, "Rechercher un module…",
+                              [bouton("＋ Nouveau module", "nouveau_module_biblio"),
+                               bouton("Importer des fichiers…", "importer_fichiers_biblio",
+                                      aide="Ajouter à la bibliothèque des .h / .cpp de ton PC")],
+                              self.boutons_module)
+        self.modules.layout().insertWidget(0, explication)
+        self.modules.liste.itemDoubleClicked.connect(lambda _: self._agir("ajouter_module"))
+        self.modules.selection_changee.connect(self._maj_boutons)
+
+        self.pages.addWidget(self.projets)
+        self.pages.addWidget(self.modules)
+
+        contenu = QWidget()
+        contenu.setMaximumWidth(1000)
+        v = QVBoxLayout(contenu)
+        v.setContentsMargins(36, 30, 36, 20)
+        v.setSpacing(14)
+        v.addLayout(entete)
+        v.addWidget(self.onglets)
+        v.addWidget(self.pages, 1)
+        centre = QHBoxLayout(self)
+        centre.setContentsMargins(0, 0, 0, 0)
+        centre.addStretch()
+        centre.addWidget(contenu, 10)
+        centre.addStretch()
+
+    # --- données -------------------------------------------------------------
+    def definir(self, projets, projet_courant, modules):
+        self.projet_courant = projet_courant
+        self.retour.setVisible(projet_courant is not None)
+        self.objets = {}
+        sel_p, sel_m = self.projets.courant(), self.modules.courant()
+
+        lp = self.projets.liste
+        lp.clear()
+        for p in projets:
+            fichiers = p.fichiers()
+            try:
+                modif = max(f.stat().st_mtime for f in fichiers)
+            except (ValueError, OSError):
+                modif = 0
+            n = len(fichiers)
+            meta = f"{n} fichier{'s' if n > 1 else ''}" + (f"  ·  modifié {_quand(modif)}" if modif else "")
+            dc = p.meta.get("dernier_televersement")
+            if dc:
+                meta += f"  ·  téléversé {dc.get('date', '')[:10]}"
+            if projet_courant and p.chemin == projet_courant.chemin:
+                meta = "● ouvert  ·  " + meta
+            self._ajouter(lp, p, p.nom, p.meta.get("description", ""), meta, puce=p.meta.get("fqbn") or "carte ?")
+        self.projets.vide.setText("Aucun projet pour l'instant : clique sur « ＋ Nouveau projet ».")
+
+        lm = self.modules.liste
+        lm.clear()
+        for m in modules:
+            fs = m.fichiers()
+            noms = ", ".join(f.name for f in fs)
+            self._ajouter(lm, m, m.nom, m.meta.get("description", ""), noms, badges=[f.suffix for f in fs])
+        self.modules.vide.setText("Ta bibliothèque est vide : crée un module, importe des fichiers, ou "
+                                  "fais un clic droit sur un module d'un projet → « Copier dans ma bibliothèque ».")
+        for liste, sel in ((self.projets, sel_p), (self.modules, sel_m)):
+            for i in range(liste.liste.count()):
+                if liste.liste.item(i).data(R_CHEMIN) == sel:
+                    liste.liste.setCurrentRow(i)
+            if liste.liste.currentRow() < 0 and liste.liste.count():
+                liste.liste.setCurrentRow(0)
+            liste.filtrer()
+        self.b_ajouter.setText(f"Ajouter à {projet_courant.nom}" if projet_courant else "Ajouter au projet")
+        self._maj_boutons()
+
+    def _ajouter(self, liste, objet, titre, sous, meta, badges=None, puce=""):
+        it = QListWidgetItem(liste)
+        cle = str(objet.chemin)
+        self.objets[cle] = objet
+        for role, val in ((R_CHEMIN, cle), (R_TITRE, titre), (R_SOUS, sous), (R_META, meta),
+                          (R_BADGES, badges or []), (R_PUCE, puce)):
+            it.setData(role, val)
+
+    def _maj_boutons(self):
+        for b in self.boutons_projet:
+            b.setEnabled(self.projets.courant() is not None)
+        for b in self.boutons_module:
+            b.setEnabled(self.modules.courant() is not None)
+        self.b_ajouter.setEnabled(self.modules.courant() is not None and self.projet_courant is not None)
+        self.b_ajouter.setToolTip("" if self.projet_courant else "Ouvre d'abord un projet")
+
+    def _agir(self, nom):
+        liste = self.projets if nom.endswith("_projet") else self.modules
+        cle = liste.courant()
+        self.action.emit(nom, self.objets.get(cle) if cle else None)
+
+    def montrer(self, page="projets"):
+        self.onglets.setCurrentIndex(0 if page == "projets" else 1)
+
+    def definir_theme(self, t):
+        self.theme = t
+        self.projets.liste.viewport().update()
+        self.modules.liste.viewport().update()
+

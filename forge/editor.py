@@ -2,13 +2,14 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QRegularExpression, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QRect, QRegularExpression, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QSyntaxHighlighter,
                            QTextCharFormat, QTextCursor, QTextFormat)
 from PySide6.QtWidgets import QMessageBox, QPlainTextEdit, QTextEdit, QWidget
 
 from . import theme as themes
 from .snippets import developper
+from . import completion as compl
 
 MOTS_CLES = (
     "alignas alignof auto bool break case catch char class const constexpr const_cast continue "
@@ -109,10 +110,15 @@ class EditeurCode(QPlainTextEdit):
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 2)
         self.coloration = ColorationCpp(self.document(), self.theme)
         self.raccourcis_fn = lambda: {}  # {déclencheur: code}, fourni par la fenêtre
+        self.sources_fn = lambda: []  # textes des autres fichiers du projet, fourni par la fenêtre
+        self.completer = compl.creer_completer(self, lambda: self.theme)
+        self.completer.setWidget(self)
+        self.completer.activated[QModelIndex].connect(self._completion_choisie)
         self._champs: list[list] = []  # session de raccourci : [[num, début, fin], …] ordonnés
         self._champ = -1
         self._rang = 0
         self._en_recopie = False
+        self._mode = ""
         self.textChanged.connect(self._recopie_directe)
 
         self.blockCountChanged.connect(lambda _: self._maj_marge())
@@ -222,6 +228,35 @@ class EditeurCode(QPlainTextEdit):
 
     # --- saisie -----------------------------------------------------------
     def keyPressEvent(self, e):
+        popup = self.completer.popup()
+        if popup.isVisible():  # touches de la liste déroulante (si elle ne les a pas déjà prises)
+            if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+                index = popup.currentIndex()
+                popup.hide()
+                if index.isValid():
+                    self._completion_choisie(index)
+                return
+            if e.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Backtab):
+                popup.hide()
+                return
+            if e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+                modele, ligne = popup.model(), popup.currentIndex().row()
+                pas = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1, Qt.Key.Key_PageUp: -8, Qt.Key.Key_PageDown: 8}[e.key()]
+                popup.setCurrentIndex(modele.index(max(0, min(modele.rowCount() - 1, ligne + pas)), 0))
+                return
+        if e.key() == Qt.Key.Key_Space and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._completer(force=True)
+            return
+        self._touche(e)
+        texte = e.text()
+        if texte and (texte.isalnum() or texte in "_."):
+            self._completer()
+        elif popup.isVisible() and e.key() in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            self._completer(force=True)
+        elif popup.isVisible() and texte:
+            popup.hide()
+
+    def _touche(self, e):
         c = self.textCursor()
         if self._champs:
             if e.key() == Qt.Key.Key_Escape:
@@ -368,6 +403,69 @@ class EditeurCode(QPlainTextEdit):
             self._recopier(self._champ)
         self._champs, self._champ = [], -1
         self._surligner_ligne()
+
+    # --- complétion ---------------------------------------------------------
+    def _completer(self, force=False):
+        c = self.textCursor()
+        avant = c.block().text()[: c.positionInBlock()]
+        popup = self.completer.popup()
+        if not force and (self._champs or self._dans_commentaire_ou_chaine(avant)):
+            popup.hide()
+            return
+        m_membre = re.search(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)?$", avant)
+        if m_membre and m_membre.group(1) in compl.MEMBRES:
+            if not popup.isVisible() or self._mode != m_membre.group(1):
+                compl.remplir(self.completer, compl.membres(m_membre.group(1)))
+                self._mode = m_membre.group(1)
+            prefixe = m_membre.group(2) or ""
+        else:
+            m = re.search(r"[A-Za-z_]\w*$", avant)
+            prefixe = m.group(0) if m else ""
+            if len(prefixe) < (1 if force else 2) and not force:
+                popup.hide()
+                return
+            if not popup.isVisible() or self._mode != "general":
+                compl.remplir(self.completer, compl.suggestions([self.toPlainText(), *self.sources_fn()],
+                                                                self.raccourcis_fn()))
+                self._mode = "general"
+        self.completer.setCompletionPrefix(prefixe)
+        modele = self.completer.completionModel()
+        if modele.rowCount() == 0 or (modele.rowCount() == 1 and modele.index(0, 0).data() == prefixe and not force):
+            popup.hide()
+            return
+        popup.setCurrentIndex(modele.index(0, 0))
+        rect = self.cursorRect()
+        rect.translate(self.viewportMargins().left(), 4)
+        rect.setWidth(min(520, max(360, self.viewport().width() // 2)))
+        self.completer.complete(rect)
+
+    @staticmethod
+    def _dans_commentaire_ou_chaine(avant: str) -> bool:
+        sans_chaines = re.sub(r'"(?:\\.|[^"\\])*"', "", avant)
+        return "//" in sans_chaines or sans_chaines.count('"') % 2 == 1
+
+    def _completion_choisie(self, index):
+        genre = index.data(compl.R_GENRE)
+        nom = index.data(Qt.ItemDataRole.DisplayRole)
+        insertion = index.data(compl.R_INSERTION) or nom
+        c = self.textCursor()
+        c.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor,
+                       len(self.completer.completionPrefix()))
+        if genre == "raccourci":
+            self.setTextCursor(c)
+            code = self.raccourcis_fn().get(nom)
+            if code:
+                self.inserer_raccourci(code)
+            return
+        suivant = self.document().characterAt(c.position())
+        if insertion.endswith("()") and suivant == "(":
+            insertion = insertion[:-2]  # les parenthèses sont déjà là
+        c.insertText(insertion)
+        detail = index.data(compl.R_DETAIL) or ""
+        params = re.search(r"\(([^)]*)\)", detail)
+        if insertion.endswith("()") and params and params.group(1).strip():
+            c.movePosition(QTextCursor.MoveOperation.Left)  # curseur entre les parenthèses
+        self.setTextCursor(c)
 
     def remplacer_tout(self, texte: str):
         """Remplace le contenu en une seule étape annulable (Ctrl+Z)."""

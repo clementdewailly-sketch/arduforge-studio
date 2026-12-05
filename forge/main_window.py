@@ -5,17 +5,21 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFontDatabase, QKeySequence, QTextCharFormat
+from PySide6.QtGui import QAction, QColor, QIcon, QDesktopServices, QFontDatabase, QKeySequence, QTextCharFormat
 from PySide6.QtSerialPort import QSerialPortInfo
-from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget, QFileDialog, QFrame, QHBoxLayout,
+                               QStackedWidget,
                                QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
 from . import __version__, theme
 from . import mise_a_jour as maj
+from . import bibliotheque as biblio
+from .accueil import Accueil
 from .assistant import DialogueDiff, PanneauAssistant
 from .cli import ArduinoCli, trouver_cli
-from .dialogs import (DialogueApparence, DialogueIphone, DialogueNom, DialogueParametres,
+from .dialogs import (DialogueAjoutModule, DialogueApparence, DialogueIphone, DialogueModule, DialogueNom,
+                      DialogueParametres,
                       DialogueTeleversement)
 from .editor import EditeurCode
 from .explorer import BarreContexte, Explorateur, ZoneOnglets, fichier_associe, icone_badge
@@ -93,8 +97,10 @@ class FenetrePrincipale(QMainWindow):
                                  self.r.value("police_famille", ""), self.r.value("explorateur", "structure"))
 
         self.rafraichir_projets()
-        if self.r.value("dernier_projet"):
+        if self.r.value("dernier_projet") and (Path(self.racine) / self.r.value("dernier_projet")).is_dir():
             self.ouvrir_projet(Path(self.racine) / self.r.value("dernier_projet"))
+        if not self.projet:
+            self.montrer_accueil()
 
         # détection automatique des branchements / débranchements
         self.minuteur_ports = QTimer(self, interval=2000, timeout=self._surveiller_ports)
@@ -128,10 +134,20 @@ class FenetrePrincipale(QMainWindow):
         self.contexte.ouvrir.connect(self.ouvrir_fichier)
         self.contexte.hide()
         self.onglets = ZoneOnglets(self.contexte)
-        self._construire_bandeau()
         self.onglets.tabCloseRequested.connect(self.fermer_onglet)
         self.onglets.currentChanged.connect(lambda _: self._maj_contexte())
-        self.setCentralWidget(self.onglets)
+        self.accueil = Accueil(QIcon(str(maj.dossier_ressources() / "arduforge.ico")))
+        self.accueil.action.connect(self._action_accueil)
+        self.pile = QStackedWidget()
+        self.pile.addWidget(self.onglets)
+        self.pile.addWidget(self.accueil)
+        centre = QWidget()
+        self._centre = QVBoxLayout(centre)
+        self._centre.setContentsMargins(0, 0, 0, 0)
+        self._centre.setSpacing(0)
+        self._centre.addWidget(self.pile)
+        self._construire_bandeau()
+        self.setCentralWidget(centre)
 
         # Projets
         self.explorateur = Explorateur()
@@ -222,6 +238,8 @@ class FenetrePrincipale(QMainWindow):
     def _construire_actions(self):
         mb = self.menuBar()
         m = mb.addMenu("&Fichier")
+        self.a_accueil = self._action("Accueil — projets et modules", lambda: self.montrer_accueil(), "Ctrl+Shift+O", m)
+        m.addSeparator()
         self.a_nouveau = self._action("Nouveau projet…", self.nouveau_projet, "Ctrl+Shift+N", m)
         self.a_entete = self._action("Nouveau module (.h + .cpp)…", self.nouvel_entete, "Ctrl+Shift+H", m)
         self._action("Nouveau fichier…", self.nouveau_fichier, None, m)
@@ -271,6 +289,8 @@ class FenetrePrincipale(QMainWindow):
         tb = self.addToolBar("Principale")
         tb.setObjectName("barre")
         tb.setMovable(True)
+        tb.addAction(self.a_accueil)
+        tb.addSeparator()
         for a in (self.a_verifier, self.a_televerser, self.a_arreter, None,
                   self.a_nouveau, self.a_entete, self.a_enreg):
             tb.addSeparator() if a is None else tb.addAction(a)
@@ -278,7 +298,7 @@ class FenetrePrincipale(QMainWindow):
         tb.addAction(self.d_moniteur.toggleViewAction())
         tb.addAction(self.a_raccourcis)
         tb.addAction(self.a_assistant)
-        icones = {self.a_verifier: "✓   Vérifier", self.a_televerser: "↑   Téléverser",
+        icones = {self.a_accueil: "⌂  Accueil", self.a_verifier: "✓   Vérifier", self.a_televerser: "↑   Téléverser",
                   self.a_arreter: "■   Arrêter", self.a_nouveau: "＋  Projet",
                   self.a_entete: "＋  Module", self.a_enreg: "Enregistrer",
                   self.a_assistant: "✦  Assistant", self.a_raccourcis: "{ }  Raccourcis"}
@@ -312,6 +332,7 @@ class FenetrePrincipale(QMainWindow):
             ed.changer_police(taille, famille)
             self.onglets.setTabIcon(i, icone_badge(ed.chemin.suffix, t))
         self.explorateur.definir_theme(t)
+        self.accueil.definir_theme(t)
         self.assistant.definir_theme(t, famille)
         self.raccourcis.definir_theme(t, famille)
         self.partage.definir_theme(t)
@@ -332,14 +353,248 @@ class FenetrePrincipale(QMainWindow):
     # Projets
     # ======================================================================
     def rafraichir_projets(self):
-        self.explorateur.definir(lister_projets(self.racine), self.projet)
+        projets = lister_projets(self.racine)
+        self.explorateur.definir(projets, self.projet)
         ed = self.onglets.currentWidget()
         self.explorateur.selectionner(ed.chemin if ed else None)
+        try:
+            modules = biblio.lister_modules(self.racine)
+        except OSError:
+            modules = []
+        self.accueil.definir(projets, self.projet, modules)
 
     def _action_explorateur(self, cle, arg):
         {"nouveau_projet": self.nouveau_projet, "nouveau_module": self.nouvel_entete,
          "nouveau_fichier": self.nouveau_fichier, "dossier": self.ouvrir_dossier,
-         "supprimer": lambda: self.supprimer_fichier(arg)}[cle]()
+         "supprimer": lambda: self.supprimer_fichier(arg),
+         "importer_biblio": lambda: self.montrer_accueil("modules"),
+         "importer_fichiers": self.importer_fichiers_projet,
+         "vers_biblio": lambda: self.copier_vers_biblio(arg)}[cle]()
+
+    # ======================================================================
+    # Accueil : projets et bibliothèque de modules
+    # ======================================================================
+    def montrer_accueil(self, page="projets"):
+        self.rafraichir_projets()
+        self.accueil.montrer(page)
+        if self.pile.currentWidget() is not self.accueil:
+            self._etat_editeur = self.saveState()  # disposition des panneaux, rétablie au retour
+            for d in self.findChildren(QDockWidget):
+                d.hide()
+            self.pile.setCurrentWidget(self.accueil)
+
+    def montrer_editeur(self):
+        if self.pile.currentWidget() is self.accueil:
+            self.pile.setCurrentWidget(self.onglets)
+            if getattr(self, "_etat_editeur", None):
+                self.restoreState(self._etat_editeur)
+            else:
+                for d in (self.d_projets, self.d_carte, self.d_sortie):
+                    d.show()
+
+    def _action_accueil(self, nom, obj):
+        actions = {
+            "editeur": self.montrer_editeur,
+            "nouveau_projet": self.nouveau_projet,
+            "importer_projet": self.importer_projet,
+            "ouvrir_projet": lambda: self.ouvrir_projet(obj.chemin),
+            "renommer_projet": lambda: self.renommer_projet(obj),
+            "dupliquer_projet": lambda: self.dupliquer_projet(obj),
+            "dossier_projet": lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(obj.chemin))),
+            "supprimer_projet": lambda: self.supprimer_projet(obj),
+            "nouveau_module_biblio": self.nouveau_module_biblio,
+            "importer_fichiers_biblio": self.importer_fichiers_biblio,
+            "ajouter_module": lambda: self.ajouter_module_au_projet(obj),
+            "modifier_module": lambda: self.modifier_module(obj),
+            "dossier_module": lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(obj.chemin))),
+            "supprimer_module": lambda: self.supprimer_module(obj),
+        }
+        if obj is None and nom not in ("editeur", "nouveau_projet", "importer_projet",
+                                       "nouveau_module_biblio", "importer_fichiers_biblio"):
+            return
+        actions[nom]()
+
+    def _fermer_projet_courant(self) -> bool:
+        if not self._fermer_tous_onglets():
+            return False
+        self._sauver_notes()
+        self.projet = None
+        self.setWindowTitle("ArduForge Studio")
+        self.notes.blockSignals(True)
+        self.notes.clear()
+        self.notes.blockSignals(False)
+        return True
+
+    def importer_projet(self):
+        d = QFileDialog.getExistingDirectory(self, "Dossier du projet Arduino à importer")
+        if not d:
+            return
+        try:
+            p = biblio.importer_projet(self.racine, Path(d))
+        except (ErreurProjet, OSError, FileExistsError) as e:
+            QMessageBox.warning(self, "Importer un projet", str(e))
+            return
+        self.console.ecrire(f"Projet {p.nom} importé (copie) depuis {d}.", "ok")
+        self.ouvrir_projet(p.chemin)
+
+    def renommer_projet(self, projet):
+        nom, ok = QInputDialog.getText(self, "Renommer le projet", "Nouveau nom :", text=projet.nom)
+        if not ok or nom.strip() == projet.nom:
+            return
+        courant = self.projet is not None and self.projet.chemin == projet.chemin
+        if courant and not self._fermer_projet_courant():
+            return
+        try:
+            nouveau = biblio.renommer_projet(projet, nom.strip())
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Renommer", str(e))
+            nouveau = projet if projet.chemin.exists() else None
+        if courant and nouveau:
+            self.ouvrir_projet(nouveau.chemin)
+            self.montrer_accueil()
+        self.rafraichir_projets()
+
+    def dupliquer_projet(self, projet):
+        nom, ok = QInputDialog.getText(self, "Dupliquer le projet", "Nom de la copie :", text=f"{projet.nom}_copie")
+        if not ok:
+            return
+        try:
+            biblio.dupliquer_projet(projet, nom.strip())
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Dupliquer", str(e))
+        self.rafraichir_projets()
+
+    def supprimer_projet(self, projet):
+        if QMessageBox.warning(
+                self, "Supprimer le projet",
+                f"Déplacer le projet « {projet.nom} » dans la corbeille ?\n\nIl reste récupérable dans le "
+                f"dossier .corbeille de {self.racine}.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        if self.projet is not None and self.projet.chemin == projet.chemin and not self._fermer_projet_courant():
+            return
+        try:
+            biblio.supprimer_projet(projet)
+        except OSError as e:
+            QMessageBox.warning(self, "Supprimer", str(e))
+        self.rafraichir_projets()
+
+    def nouveau_module_biblio(self):
+        d = DialogueModule("Nouveau module de bibliothèque", parent=self)
+        if not d.exec():
+            return
+        try:
+            m = biblio.creer_module(self.racine, d.nom.text().strip(), d.desc.text().strip(), d.avec_cpp.isChecked())
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Nouveau module", str(e))
+            return
+        self.rafraichir_projets()
+        self.modifier_module(m)
+
+    def _choisir_sources(self, titre):
+        fichiers, _ = QFileDialog.getOpenFileNames(self, titre, "", "Code C/C++ (*.h *.hpp *.cpp *.c)")
+        return [Path(f) for f in fichiers]
+
+    def importer_fichiers_biblio(self):
+        fichiers = self._choisir_sources("Fichiers à ajouter à la bibliothèque")
+        if fichiers:
+            self._vers_biblio(fichiers, fichiers[0].stem, f"importé depuis {fichiers[0].parent}")
+
+    def copier_vers_biblio(self, fichier: Path):
+        paire = [fichier] + ([p] if (p := next((fichier.with_suffix(e) for e in (".h", ".hpp", ".cpp", ".c")
+                                                if fichier.with_suffix(e) != fichier
+                                                and fichier.with_suffix(e).exists()), None)) else [])
+        self._vers_biblio(paire, fichier.stem, f"projet {self.projet.nom}" if self.projet else "")
+
+    def _vers_biblio(self, fichiers, nom, origine):
+        d = DialogueModule("Ajouter à ma bibliothèque", nom=nom if nom_valide(nom) else "", choix_cpp=False,
+                           parent=self)
+        if not d.exec():
+            return
+        nom = d.nom.text().strip()
+        try:
+            biblio.module_vers_bibliotheque(self.racine, fichiers, nom, d.desc.text().strip(), origine)
+        except FileExistsError:
+            if QMessageBox.question(self, "Bibliothèque", f"Le module « {nom} » existe déjà. Le remplacer ?\n"
+                                    "(l'ancienne version part dans sa corbeille)") != QMessageBox.StandardButton.Yes:
+                return
+            biblio.module_vers_bibliotheque(self.racine, fichiers, nom, d.desc.text().strip(), origine, ecraser=True)
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, "Bibliothèque", str(e))
+            return
+        self.console.ecrire(f"Module {nom} ajouté à ta bibliothèque.", "ok")
+        self.rafraichir_projets()
+
+    def modifier_module(self, module):
+        for f in module.fichiers():
+            self.ouvrir_fichier(f)
+        self.montrer_editeur()
+
+    def supprimer_module(self, module):
+        if QMessageBox.question(self, "Supprimer le module",
+                                f"Retirer « {module.nom} » de ta bibliothèque ?\nLes projets qui l'utilisent "
+                                "gardent leur copie. Récupérable dans le dossier .corbeille.") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        for i in reversed(range(self.onglets.count())):  # ferme ses fichiers ouverts
+            if module.chemin.resolve() in self.onglets.widget(i).chemin.parents and not self.fermer_onglet(i):
+                return
+        biblio.supprimer_module(self.racine, module)
+        self.rafraichir_projets()
+
+    def ajouter_module_au_projet(self, module):
+        if self._projet_requis():
+            self._importer_dans_projet(module.fichiers(), f"Ajouter le module {module.nom}")
+
+    def importer_fichiers_projet(self):
+        if self._projet_requis():
+            fichiers = self._choisir_sources("Fichiers .h / .cpp à importer dans le projet")
+            if fichiers:
+                self._importer_dans_projet(fichiers, "Importer des fichiers")
+
+    def _importer_dans_projet(self, fichiers, titre):
+        d = DialogueAjoutModule(titre, self.projet.nom, fichiers, self)
+        if not d.exec():
+            return
+        dans_src = d.dans_src.isChecked()
+        # un fichier ouvert et modifié ne doit pas être remplacé sous les pieds de l'éditeur
+        dest = self.projet.chemin / "src" if dans_src else self.projet.chemin
+        ouverts = {e.chemin: e for e in self._editeurs()}
+        try:
+            copies = biblio.importer_dans_projet(self.projet, fichiers, dans_src)
+        except FileExistsError as e:
+            noms = ", ".join(e.args[0])
+            if any(ouverts.get(dest / n) and ouverts[dest / n].est_modifie for n in e.args[0]):
+                QMessageBox.warning(self, titre, f"{noms} est ouvert avec des modifications non enregistrées : "
+                                    "enregistre ou ferme-le d'abord.")
+                return
+            if QMessageBox.question(self, titre, f"Déjà présent dans le projet : {noms}.\nRemplacer ? "
+                                    "(les anciennes versions partent dans la corbeille du projet)") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+            copies = biblio.importer_dans_projet(self.projet, fichiers, dans_src, ecraser=True)
+        except (ErreurProjet, OSError) as e:
+            QMessageBox.warning(self, titre, str(e))
+            return
+        for c in copies:  # recharge les fichiers déjà ouverts
+            if c.resolve() in ouverts:
+                ouverts[c.resolve()].charger()
+        self.rafraichir_projets()
+        entete = next((c for c in copies if c.suffix in (".h", ".hpp")), None)
+        if d.inclure.isChecked() and entete:
+            ed = self.ouvrir_fichier(self.projet.fichier_principal)
+            texte = ed.toPlainText()
+            rel = entete.relative_to(self.projet.chemin).as_posix()
+            nouveau = biblio.ajouter_include(texte, rel)
+            if nouveau != texte:
+                ed.remplacer_tout(nouveau)  # annulable, à enregistrer
+        if entete:
+            self.ouvrir_fichier(entete)
+        self.montrer_editeur()
+        self.console.ecrire(f"✔ Ajouté au projet : {', '.join(c.name for c in copies)}"
+                            + (" — #include ajouté au programme principal (Ctrl+S pour enregistrer)."
+                               if d.inclure.isChecked() and entete else ""), "ok")
 
     def ouvrir_projet(self, chemin: Path, ouvrir_principal=True):
         if self.projet and self.projet.chemin == Path(chemin).resolve():
@@ -364,6 +619,7 @@ class FenetrePrincipale(QMainWindow):
         if ouvrir_principal:
             self.ouvrir_fichier(self.projet.fichier_principal)
         self.rafraichir_projets()
+        self.montrer_editeur()
         self._maj_etat()
 
     def nouveau_projet(self):
@@ -462,9 +718,26 @@ class FenetrePrincipale(QMainWindow):
         self.onglets.setTabIcon(i, icone_badge(chemin.suffix, theme.get(self.r.value("theme"))))
         ed.modifie.connect(lambda m, e=ed: self._titre_onglet(e, m))
         ed.raccourcis_fn = self.raccourcis.par_declencheur
+        ed.sources_fn = lambda e=ed: self._sources_projet(sauf=e.chemin)
         ed.demande.connect(lambda consigne, extrait: (self.montrer_assistant(), self.assistant.demander(consigne, extrait)))
         self.onglets.setCurrentIndex(i)
+        self.montrer_editeur()
         return ed
+
+    def _sources_projet(self, sauf=None) -> list[str]:
+        """Texte des autres fichiers du projet (version de l'éditeur si ouverts) pour la complétion."""
+        if not self.projet:
+            return []
+        ouverts = {e.chemin: e for e in self._editeurs()}
+        res = []
+        for f in self.projet.fichiers():
+            if f == sauf:
+                continue
+            try:
+                res.append(ouverts[f].toPlainText() if f in ouverts else f.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+        return res
 
     def _titre_onglet(self, ed, modifie):
         i = self.onglets.indexOf(ed)
@@ -814,7 +1087,8 @@ class FenetrePrincipale(QMainWindow):
         ed = self.onglets.currentWidget()
         return {"projet": self.projet, "fqbn": self.cb_carte.currentData(),
                 "fichiers": list(contenus), "contenus": contenus,
-                "courant": ed.chemin.relative_to(self.projet.chemin).as_posix() if ed else None,
+                "courant": (ed.chemin.relative_to(self.projet.chemin).as_posix()
+                            if ed and self.projet.chemin in ed.chemin.parents else None),
                 "console": self.console.toPlainText()[-4000:]}
 
     def montrer_raccourcis(self):
@@ -919,7 +1193,7 @@ class FenetrePrincipale(QMainWindow):
         for b in (self.b_notes, self.b_installer, b_plus_tard):
             h.addWidget(b)
         self.bandeau.hide()
-        self.onglets.layout().insertWidget(0, self.bandeau)
+        self._centre.insertWidget(0, self.bandeau)
         self.maj_info = None
         self._installateur = None
         self._verif = self._telechargement = None
@@ -1003,7 +1277,8 @@ class FenetrePrincipale(QMainWindow):
         self.assistant.arreter()
         self.partage.arreter()
         self.r.setValue("geometrie", self.saveGeometry())
-        self.r.setValue("disposition", self.saveState())
+        self.r.setValue("disposition", self._etat_editeur if self.pile.currentWidget() is self.accueil
+                        and getattr(self, "_etat_editeur", None) else self.saveState())
         e.accept()
         if self._installateur:
             try:
