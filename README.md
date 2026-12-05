@@ -69,6 +69,12 @@ Dans l'explorateur, **Importer ▾** ajoute un module depuis la bibliothèque ou
 clic droit sur un fichier → **Copier dans ma bibliothèque de modules**. Les fichiers sont vérifiés
 (code texte, noms valides) et rien n'est remplacé sans confirmation (l'ancien part dans la corbeille).
 
+## Couleurs du code
+
+Affichage > Apparence > **Personnaliser les couleurs** : 36 couleurs réglables. Le groupe
+**« Tes symboles et constantes »** colore à part les constantes (`OUTPUT`, `INPUT`, `HIGH`, `LED_BUILTIN`,
+tes `#define` et `const`), tes variables, tes fonctions et tes classes — y compris celles des modules importés.
+
 ## Raccourcis de code
 
 Panneau **Raccourcis** (Ctrl+J, ou bouton { } Raccourcis) : 31 morceaux de code prêts à l'emploi
@@ -112,6 +118,9 @@ Outils > **App iPhone…** → Activer → scanne le QR code → dans Safari : P
 L'icône ArduForge ouvre tes projets en plein écran : notes, cartes, état de la dernière compilation /
 du dernier téléversement, et tout le code coloré.
 
+- Ta **bibliothèque de modules** y est visible, avec le code coloré de chaque fichier.
+- **Partager** depuis l'iPhone : un fichier (AirDrop, Messages, Notes…), le texte brut à copier, un e-mail,
+  ou tout un projet / module en `.zip`.
 - Lien fixe (l'icône reste valable) ; « Nouveau lien » le révoque.
 - Coche « Démarrer automatiquement » pour qu'elle soit toujours disponible quand ArduForge est ouvert.
 - Le PC doit être allumé avec ArduForge ouvert, sur le même Wi-Fi. Réserve une IP fixe au PC dans ta box.

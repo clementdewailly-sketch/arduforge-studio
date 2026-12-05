@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QRect, QRegularExpression, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QRect, QTimer, QRegularExpression, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QSyntaxHighlighter,
                            QTextCharFormat, QTextCursor, QTextFormat)
 from PySide6.QtWidgets import QMessageBox, QPlainTextEdit, QTextEdit, QWidget
@@ -25,8 +25,12 @@ ARDUINO = (
     "setup loop pinMode digitalWrite digitalRead analogRead analogWrite analogReference delay "
     "delayMicroseconds millis micros tone noTone pulseIn shiftOut shiftIn attachInterrupt "
     "detachInterrupt interrupts noInterrupts map constrain min max abs random randomSeed Serial "
-    "Serial1 Serial2 Wire SPI EEPROM HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN A0 A1 A2 A3 "
-    "A4 A5 PROGMEM F"
+    "Serial1 Serial2 Serial3 Wire SPI EEPROM PROGMEM F digitalPinToInterrupt bitRead bitWrite lowByte highByte"
+).split()
+
+CONSTANTES = (
+    "HIGH LOW INPUT OUTPUT INPUT_PULLUP LED_BUILTIN A0 A1 A2 A3 A4 A5 A6 A7 RISING FALLING CHANGE "
+    "MSBFIRST LSBFIRST DEC HEX BIN OCT PI HALF_PI TWO_PI DEG_TO_RAD RAD_TO_DEG SERIAL_8N1"
 ).split()
 
 def _fmt(couleur, gras=False, italique=False):
@@ -39,30 +43,52 @@ def _fmt(couleur, gras=False, italique=False):
 
 
 class ColorationCpp(QSyntaxHighlighter):
+    RE_IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
+
     def __init__(self, doc, theme):
         super().__init__(doc)
+        self.symboles: dict[str, str] = {}  # nom -> clé de couleur (tes variables, fonctions…)
         self.appliquer_theme(theme)
+
+    def definir_symboles(self, symboles: dict):
+        if symboles != self.symboles:
+            self.symboles = symboles
+            self.rehighlight()
 
     def appliquer_theme(self, t):
         mots = r"\b(" + "|".join(MOTS_CLES) + r")\b"
         ard = r"\b(" + "|".join(ARDUINO) + r")\b"
+        const = r"\b(" + "|".join(CONSTANTES) + r")\b"
         self.regles = [
             (QRegularExpression(r"\b(0x[0-9A-Fa-f]+|0b[01]+|\d+\.?\d*[fFuUlL]*)\b"), _fmt(t["nombre"])),
             (QRegularExpression(mots), _fmt(t["mot"], gras=True)),
             (QRegularExpression(ard), _fmt(t["arduino"])),
+            (QRegularExpression(const), _fmt(t["constante"])),
+        ]
+        self.regles_finales = [  # appliquées en dernier : elles l'emportent sur tout le reste
             (QRegularExpression(r"^\s*#\s*\w+.*$"), _fmt(t["prepro"])),
             (QRegularExpression(r"\"(\\.|[^\"\\])*\"|'(\\.|[^'\\])*'"), _fmt(t["chaine"])),
             (QRegularExpression(r"//[^\n]*"), _fmt(t["comment"], italique=True)),
         ]
+        self.fmt_symboles = {cle: _fmt(t[cle]) for cle in ("variable", "fonction", "classe", "constante")}
         self.fmt_bloc = _fmt(t["comment"], italique=True)
         self.rehighlight()
 
-    def highlightBlock(self, texte):
-        for regex, fmt in self.regles:
+    def _appliquer(self, texte, regles):
+        for regex, fmt in regles:
             it = regex.globalMatch(texte)
             while it.hasNext():
                 m = it.next()
                 self.setFormat(m.capturedStart(), m.capturedLength(), fmt)
+
+    def highlightBlock(self, texte):
+        self._appliquer(texte, self.regles)
+        if self.symboles:  # tes symboles et ceux des modules importés
+            for m in self.RE_IDENT.finditer(texte):
+                cle = self.symboles.get(m.group(0))
+                if cle:
+                    self.setFormat(m.start(), m.end() - m.start(), self.fmt_symboles[cle])
+        self._appliquer(texte, self.regles_finales)
         # commentaires multilignes /* ... */
         self.setCurrentBlockState(0)
         if self.previousBlockState() == 1:
@@ -120,6 +146,10 @@ class EditeurCode(QPlainTextEdit):
         self._en_recopie = False
         self._mode = ""
         self.textChanged.connect(self._recopie_directe)
+        # coloration de tes symboles, recalculée peu après chaque modification
+        self.minuteur_symboles = QTimer(self, singleShot=True, interval=700, timeout=self.maj_symboles)
+        self.textChanged.connect(self.minuteur_symboles.start)
+        self.minuteur_symboles.start()
 
         self.blockCountChanged.connect(lambda _: self._maj_marge())
         self.updateRequest.connect(self._maj_zone)
@@ -403,6 +433,9 @@ class EditeurCode(QPlainTextEdit):
             self._recopier(self._champ)
         self._champs, self._champ = [], -1
         self._surligner_ligne()
+
+    def maj_symboles(self):
+        self.coloration.definir_symboles(compl.couleurs_symboles([*self.sources_fn(), self.toPlainText()]))
 
     # --- complétion ---------------------------------------------------------
     def _completer(self, force=False):

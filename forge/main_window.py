@@ -744,6 +744,10 @@ class FenetrePrincipale(QMainWindow):
         if i >= 0:
             self.onglets.setTabText(i, ("● " if modifie else "") + ed.chemin.name)
         self.explorateur.definir_modifies({str(e.chemin) for e in self._editeurs() if e.est_modifie})
+        if not modifie:  # fichier enregistré : les autres onglets mettent à jour les couleurs de ses symboles
+            for e in self._editeurs():
+                if e is not ed:
+                    e.minuteur_symboles.start()
 
     def _maj_contexte(self):
         ed = self.onglets.currentWidget()

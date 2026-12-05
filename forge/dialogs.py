@@ -358,7 +358,8 @@ class DialogueCouleurs(QDialog):
             cv.addSpacing(6)
         defil = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         defil.setWidget(contenu)
-        defil.setMinimumSize(560, 380)
+        defil.setMinimumSize(600, 380)
+        defil.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         b_imp = QPushButton("Importer…")
         b_imp.clicked.connect(self._importer)

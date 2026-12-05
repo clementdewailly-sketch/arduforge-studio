@@ -22,6 +22,7 @@ THEMES = {
         "editeur": "#1a1a1d", "ligne": "#212125", "num": "#45454c", "num_fond": "#1a1a1d",
         "selection": "#33395a", "mot": "#c3a6ff", "arduino": "#7fd1c7", "chaine": "#e8b88a",
         "nombre": "#f2a3a3", "comment": "#5f6068", "prepro": "#8b9cff",
+        "variable": "#a9c7ff", "fonction": "#f5d48f", "classe": "#82d2ce", "constante": "#ffab70",
         "badge_ino": "#8b9cff", "badge_h": "#c3a6ff", "badge_cpp": "#7fd1c7",
         "erreur": "#ff7b7b", "succes": "#7ddc9a", "info": "#8b9cff",
     },
@@ -33,6 +34,7 @@ THEMES = {
         "editeur": "#0f1522", "ligne": "#141d2d", "num": "#38445a", "num_fond": "#0f1522",
         "selection": "#1d3a48", "mot": "#7aa2f7", "arduino": "#2dd4bf", "chaine": "#9ece6a",
         "nombre": "#ff9e64", "comment": "#4b5872", "prepro": "#bb9af7",
+        "variable": "#c0caf5", "fonction": "#e0af68", "classe": "#73daca", "constante": "#ffc777",
         "badge_ino": "#2dd4bf", "badge_h": "#bb9af7", "badge_cpp": "#7aa2f7",
         "erreur": "#f7768e", "succes": "#9ece6a", "info": "#7aa2f7",
     },
@@ -44,6 +46,7 @@ THEMES = {
         "editeur": "#2e3440", "ligne": "#343b49", "num": "#4c566a", "num_fond": "#2e3440",
         "selection": "#434c5e", "mot": "#81a1c1", "arduino": "#8fbcbb", "chaine": "#a3be8c",
         "nombre": "#b48ead", "comment": "#616e88", "prepro": "#5e81ac",
+        "variable": "#d8dee9", "fonction": "#88c0d0", "classe": "#8fbcbb", "constante": "#d08770",
         "badge_ino": "#88c0d0", "badge_h": "#b48ead", "badge_cpp": "#81a1c1",
         "erreur": "#bf616a", "succes": "#a3be8c", "info": "#88c0d0",
     },
@@ -55,6 +58,7 @@ THEMES = {
         "editeur": "#fbfaf7", "ligne": "#f3f0ea", "num": "#bdb7ab", "num_fond": "#fbfaf7",
         "selection": "#f3d9cc", "mot": "#8a3ffc", "arduino": "#0f7b6c", "chaine": "#b5492b",
         "nombre": "#a86b00", "comment": "#a8a297", "prepro": "#c4572b",
+        "variable": "#2b4c7e", "fonction": "#795e26", "classe": "#0f7b6c", "constante": "#9a3412",
         "badge_ino": "#c4572b", "badge_h": "#8a3ffc", "badge_cpp": "#0f7b6c",
         "erreur": "#c43d3d", "succes": "#2f8a4f", "info": "#3e6fb0",
     },
@@ -66,6 +70,7 @@ THEMES = {
         "editeur": "#ffffff", "ligne": "#f2f8f9", "num": "#a8b8bd", "num_fond": "#ffffff",
         "selection": "#c9ecee", "mot": "#00818a", "arduino": "#d35400", "chaine": "#005c5f",
         "nombre": "#8a5a00", "comment": "#95a5a6", "prepro": "#728e00",
+        "variable": "#34495e", "fonction": "#8e44ad", "classe": "#16a085", "constante": "#00979d",
         "badge_ino": "#00979d", "badge_h": "#d35400", "badge_cpp": "#728e00",
         "erreur": "#d0342c", "succes": "#2e8b57", "info": "#00979d",
     },
@@ -82,6 +87,9 @@ GROUPES = [
                  ("num", "Numéros de ligne"), ("num_fond", "Fond des numéros")]),
     ("Coloration du code", [("mot", "Mots-clés C++"), ("arduino", "Fonctions Arduino"), ("chaine", "Chaînes"),
                             ("nombre", "Nombres"), ("comment", "Commentaires"), ("prepro", "#include / #define")]),
+    ("Tes symboles et constantes", [("constante", "Constantes (OUTPUT, HIGH…)"),
+                                    ("variable", "Variables"), ("fonction", "Fonctions"),
+                                    ("classe", "Classes et types")]),
     ("Fichiers", [("badge_ino", "Programme .ino"), ("badge_h", "En-têtes .h"), ("badge_cpp", "Sources .cpp")]),
     ("Console", [("erreur", "Erreurs"), ("succes", "Succès"), ("info", "Informations")]),
 ]
@@ -106,6 +114,11 @@ def nettoyer(d: dict, base: dict | None = None) -> dict:
         v = d.get(cle)
         if isinstance(v, str) and HEX.match(v):
             t[cle] = v.lower()
+    # thème perso créé avant ces couleurs : on les déduit de ses propres couleurs
+    for cle, source in (("variable", "texte"), ("fonction", "arduino"), ("classe", "prepro"), ("constante", "nombre")):
+        if not (isinstance(d.get(cle), str) and HEX.match(d[cle])) and isinstance(d.get(source), str) \
+                and HEX.match(d[source]):
+            t[cle] = d[source].lower()
     return t
 
 

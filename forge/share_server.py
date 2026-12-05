@@ -7,10 +7,12 @@
 """
 import datetime
 import html
+import io
 import json
 import secrets
 import socket
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -18,6 +20,8 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter
 
+from .bibliotheque import lister_modules
+from .completion import couleurs_symboles
 from .explorer import BADGES, EXT_H, EXT_SRC, fichier_associe, role, stats
 from .project import ErreurProjet, Projet, lister_projets, nom_valide
 from .surlignage import lignes_html
@@ -119,6 +123,12 @@ font:12.5px/1.6 ui-monospace,Menlo,monospace;padding:10px 0;-webkit-text-size-ad
 .code table{border-collapse:collapse}.code td{padding:0 12px 0 0;white-space:pre;vertical-align:top}
 .code td.n{color:var(--texte3);text-align:right;padding:0 12px 0 12px;user-select:none;-webkit-user-select:none}
 .vide{color:var(--texte2);text-align:center;padding:40px 10px}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.action{display:flex;align-items:center;justify-content:center;gap:6px;background:var(--surface);
+border:1px solid var(--bordure);border-radius:12px;padding:11px 8px;font-size:14px;font-weight:600;color:var(--accent)}
+.action:active{background:var(--surface2)}
+.action.large{grid-column:1/-1}
+.aide{color:var(--texte3);font-size:12px;margin:-4px 4px 10px}
 """
 
 
@@ -160,11 +170,13 @@ class ServeurPartage:
             def log_message(self, *a):
                 pass
 
-            def _envoyer(self, code, data, type_="text/html; charset=utf-8", cache="no-store"):
+            def _envoyer(self, code, data, type_="text/html; charset=utf-8", cache="no-store", fichier=None):
                 if isinstance(data, str):
                     data = data.encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", type_)
+                if fichier:  # téléchargement : iOS ouvre l'aperçu avec le bouton Partager
+                    self.send_header("Content-Disposition", f'attachment; filename="{fichier}"')
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", cache)
                 self.send_header("X-Content-Type-Options", "nosniff")
@@ -187,7 +199,11 @@ class ServeurPartage:
                 try:
                     if u.path == "/manifest.webmanifest":
                         return self._envoyer(200, partage._manifest(), "application/manifest+json")
-                    self._envoyer(200, partage._router(unquote(u.path), t))
+                    params = parse_qs(u.query)
+                    rep = partage._router(unquote(u.path), t, {k: v[0] for k, v in params.items()})
+                    if isinstance(rep, tuple):  # (données, type, nom de fichier ou None)
+                        return self._envoyer(200, rep[0], rep[1], fichier=rep[2])
+                    self._envoyer(200, rep)
                 except (ErreurProjet, FileNotFoundError, ValueError, KeyError):
                     self._envoyer(404, partage._page("Introuvable", "<div class=vide>Rien ici.</div>", f"/?t={t}", t))
 
@@ -238,21 +254,50 @@ class ServeurPartage:
         return f'<span class=badge style="color:{c};background:{c}2e">{texte}</span>'
 
     # --- pages -------------------------------------------------------------
-    def _router(self, chemin, t):
+    # Un « conteneur » = un projet (/p/<nom>) ou un module de la bibliothèque (/m/<nom>).
+    def _conteneur(self, genre, nom):
+        if not nom_valide(nom):
+            raise ValueError
+        racine = Path(self.racine_fn())
+        if genre == "p":
+            projet = Projet(racine / nom)
+            return projet, {f.relative_to(projet.chemin).as_posix(): f for f in projet.fichiers()}
+        module = next((m for m in lister_modules(racine) if m.nom == nom), None)
+        if module is None:
+            raise ValueError
+        return module, {f.name: f for f in module.fichiers()}
+
+    def _router(self, chemin, t, params=None):
+        params = params or {}
         q = f"?t={t}"
         morceaux = [m for m in chemin.split("/") if m]
         if not morceaux:
             return self._accueil(q, t)
-        if morceaux[0] != "p" or len(morceaux) < 2 or not nom_valide(morceaux[1]):
+        if morceaux[0] not in ("p", "m") or len(morceaux) < 2:
             raise ValueError
-        projet = Projet(Path(self.racine_fn()) / morceaux[1])
+        genre, nom = morceaux[0], morceaux[1]
+        objet, fichiers = self._conteneur(genre, nom)
+        base = f"/{genre}/{quote(nom)}"
         if len(morceaux) == 2:
-            return self._projet(projet, q, t)
+            return self._projet(objet, fichiers, q, t) if genre == "p" else self._module(objet, fichiers, q, t)
+        if morceaux[2:] == ["zip"]:
+            return self._zip(nom, fichiers)
         rel = "/".join(morceaux[3:])
-        fichiers = {f.relative_to(projet.chemin).as_posix(): f for f in projet.fichiers()}
         if morceaux[2] != "f" or rel not in fichiers:  # seule la liste blanche est servie
             raise ValueError
-        return self._fichier(projet, fichiers[rel], rel, q, t)
+        f = fichiers[rel]
+        if params.get("dl") == "1":
+            return f.read_bytes(), "text/plain; charset=utf-8", f.name
+        if params.get("brut") == "1":
+            return f.read_bytes(), "text/plain; charset=utf-8", None
+        return self._fichier(objet if genre == "p" else None, f, rel, fichiers, base, q, t)
+
+    def _zip(self, nom, fichiers):
+        tampon = io.BytesIO()
+        with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
+            for rel, f in fichiers.items():
+                z.write(f, f"{nom}/{rel}")
+        return tampon.getvalue(), "application/zip", f"{nom}.zip"
 
     def _accueil(self, q, t):
         cartes = []
@@ -271,24 +316,38 @@ class ServeurPartage:
                 f'<a class=carte href="/p/{quote(p.nom)}{q}"><div class=titre>{html.escape(p.nom)}</div>'
                 f'<div class=desc>{html.escape(m.get("description", "")) or "&nbsp;"}</div>'
                 f'<div class=meta>{carte}<span>{n} fichier{"s" if n > 1 else ""}</span>{etat}</div></a>')
+        modules = []
+        for mo in lister_modules(self.racine_fn()):
+            badges = "".join(self._badge(f.suffix) for f in mo.fichiers())
+            modules.append(
+                f'<a class=ligne href="/m/{quote(mo.nom)}{q}"><div><div class=nom>{html.escape(mo.nom)} &nbsp;{badges}</div>'
+                f'<div class=role>{html.escape(mo.meta.get("description", "")) or "Module de ta bibliothèque"}</div>'
+                f'</div><span class=chevron>›</span></a>')
         corps = (f"<div class=grand>Mes projets</div>"
-                 + ("".join(cartes) or "<div class=vide>Aucun projet pour l'instant.</div>"))
+                 + ("".join(cartes) or "<div class=vide>Aucun projet pour l'instant.</div>")
+                 + f'<div class=section><span>Ma bibliothèque de modules</span><span>{len(modules)}</span></div>'
+                 + (f'<div class=groupe>{"".join(modules)}</div>' if modules
+                    else "<div class=info>Aucun module : crée-en depuis l'Accueil d'ArduForge sur le PC.</div>"))
         return self._page("ArduForge", corps, "", t)
 
-    def _ligne(self, projet, f, q, sous=None):
-        court, _ = role(projet, f)
-        rel = f.relative_to(projet.chemin).as_posix()
-        return (f'<a class=ligne href="/p/{quote(projet.nom)}/f/{quote(rel)}{q}">{self._badge(f.suffix)}'
-                f'<div><div class=nom>{html.escape(rel)}</div><div class=role>{html.escape(sous or court)}</div></div>'
+    def _ligne(self, base, f, rel, q, sous):
+        return (f'<a class=ligne href="{base}/f/{quote(rel)}{q}">{self._badge(f.suffix)}'
+                f'<div><div class=nom>{html.escape(rel)}</div><div class=role>{html.escape(sous)}</div></div>'
                 f'<span class=chevron>›</span></a>')
 
-    def _projet(self, projet, q, t):
+    @staticmethod
+    def _role_simple(f):
+        return "En-tête (déclarations)" if f.suffix in EXT_H else "Implémentation (code)" if f.suffix in EXT_SRC \
+            else "Programme"
+
+    def _projet(self, projet, fichiers, q, t):
         m = projet.meta
-        fichiers = projet.fichiers()
-        inos = [f for f in fichiers if f.suffix == ".ino"]
-        modules = sorted((f for f in fichiers if f.suffix != ".ino" and fichier_associe(f)),
-                         key=lambda f: (f.with_suffix("").as_posix().lower(), f.suffix not in EXT_H))
-        autres = [f for f in fichiers if f.suffix != ".ino" and not fichier_associe(f)]
+        base = f"/p/{quote(projet.nom)}"
+        liste = list(fichiers.items())
+        inos = [(r, f) for r, f in liste if f.suffix == ".ino"]
+        modules = sorted(((r, f) for r, f in liste if f.suffix != ".ino" and fichier_associe(f)),
+                         key=lambda rf: (rf[1].with_suffix("").as_posix().lower(), rf[1].suffix not in EXT_H))
+        autres = [(r, f) for r, f in liste if f.suffix != ".ino" and not fichier_associe(f)]
 
         infos = [f'<span class=puce>{html.escape(m.get("fqbn") or "carte non choisie")}</span>']
         if m.get("port"):
@@ -303,27 +362,55 @@ class ServeurPartage:
                         f'sur {html.escape(m["dernier_televersement"].get("port", ""))}</div>')
         corps = [f'<div class=grand>{html.escape(projet.nom)}</div>',
                  f'<div class=info>{html.escape(m.get("description", "")) or "Pas de description."}'
-                 f'<div class=meta>{"".join(infos)}</div>{"".join(etat) and "<div style=margin-top:8px>" + "".join(etat) + "</div>"}</div>']
+                 f'<div class=meta>{"".join(infos)}</div>{"".join(etat) and "<div style=margin-top:8px>" + "".join(etat) + "</div>"}</div>',
+                 f'<div class=actions><a class="action large" href="{base}/zip{q}">⇪ Partager tout le projet (.zip)</a></div>']
         if m.get("notes"):
             corps += ['<div class=section>Notes</div>', f'<div class=notes>{html.escape(m["notes"])}</div>']
-        for titre, liste in (("Programme", inos), ("Modules", modules), ("Autres fichiers", autres)):
-            if liste:
-                corps.append(f'<div class=section><span>{titre}</span><span>{len(liste)}</span></div>'
-                             f'<div class=groupe>{"".join(self._ligne(projet, f, q) for f in liste)}</div>')
+        for titre, groupe in (("Programme", inos), ("Modules", modules), ("Autres fichiers", autres)):
+            if groupe:
+                corps.append(f'<div class=section><span>{titre}</span><span>{len(groupe)}</span></div>'
+                             f'<div class=groupe>{"".join(self._ligne(base, f, r, q, role(projet, f)[0]) for r, f in groupe)}</div>')
         return self._page(projet.nom, "".join(corps), "/" + q, t)
 
-    def _fichier(self, projet, f, rel, q, t):
-        lignes = lignes_html(f.read_text(encoding="utf-8", errors="replace"), self.theme)
+    def _module(self, module, fichiers, q, t):
+        base = f"/m/{quote(module.nom)}"
+        entete = module.entete
+        utilise = [p.nom for p in lister_projets(self.racine_fn())
+                   if entete and any(f.name == entete.name for f in p.fichiers())]
+        corps = [f'<div class=grand>{html.escape(module.nom)}</div>',
+                 f'<div class=info>{html.escape(module.meta.get("description", "")) or "Module de ta bibliothèque."}'
+                 f'<div class=meta><span class=puce>bibliothèque</span>'
+                 + (f'<span>utilisé dans : {html.escape(", ".join(utilise))}</span>' if utilise else "<span>pas encore utilisé</span>")
+                 + "</div></div>",
+                 f'<div class=actions><a class="action large" href="{base}/zip{q}">⇪ Partager le module (.zip)</a></div>',
+                 f'<div class=section><span>Fichiers</span><span>{len(fichiers)}</span></div>'
+                 f'<div class=groupe>{"".join(self._ligne(base, f, r, q, self._role_simple(f)) for r, f in fichiers.items())}</div>']
+        return self._page(module.nom, "".join(corps), "/" + q, t)
+
+    def _fichier(self, projet, f, rel, fichiers, base, q, t):
+        texte = f.read_text(encoding="utf-8", errors="replace")
+        symboles = couleurs_symboles([x.read_text(encoding="utf-8", errors="replace") for x in fichiers.values()])
+        lignes = lignes_html(texte, self.theme, symboles)
         code = "".join(f"<tr><td class=n>{i}</td><td>{l}</td></tr>" for i, l in enumerate(lignes, 1))
-        court, long_ = role(projet, f)
+        court, long_ = role(projet, f) if projet else (self._role_simple(f), "Module de ta bibliothèque")
         paire = fichier_associe(f)
         lien = ""
         if paire:
-            rp = paire.relative_to(projet.chemin).as_posix()
+            rp = (Path(rel).parent / paire.name).as_posix() if "/" in rel else paire.name
             lien = (f'<div class=groupe style="margin-top:12px">'
-                    f'{self._ligne(projet, paire, q, "Fichier associé — " + role(projet, paire)[0])}</div>')
+                    f'{self._ligne(base, paire, rp, q, "Fichier associé")}</div>')
+        url = f"{base}/f/{quote(rel)}{q}"
+        mail = ""
+        if len(texte) < 6000:  # au-delà, les applis Mail tronquent : on propose le fichier
+            mailto = f"mailto:?subject={quote(f.name)}&body={quote(texte)}"
+            mail = f'<a class=action href="{html.escape(mailto, quote=True)}">✉ Envoyer par e-mail</a>'
+        partage = (f'<div class=actions><a class=action href="{url}&amp;dl=1">⇪ Partager le fichier</a>'
+                   f'<a class=action href="{url}&amp;brut=1">⧉ Texte brut</a>{mail}</div>'
+                   f'<div class=aide>« Partager » ouvre l\'aperçu iOS : bouton Partager pour AirDrop, Messages, Notes… '
+                   f'« Texte brut » : touche longue → Tout sélectionner → Copier.</div>')
         corps = (f'<div class=info style="margin-bottom:12px">{self._badge(f.suffix)}&nbsp; <b>{html.escape(court)}</b>'
                  f'<div class=role style="margin-top:4px">{html.escape(long_)}</div>'
-                 f'<div class=meta>{html.escape(stats(f))}</div></div>'
+                 f'<div class=meta>{html.escape(stats(f))}</div></div>{partage}'
                  f'<div class=code><table>{code}</table></div>{lien}')
-        return self._page(rel, corps, f"/p/{quote(projet.nom)}{q}", t)
+        retour = base + q
+        return self._page(rel, corps, retour, t)

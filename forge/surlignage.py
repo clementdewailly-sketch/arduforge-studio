@@ -2,9 +2,9 @@
 import html
 import re
 
-from .editor import ARDUINO, MOTS_CLES
+from .editor import ARDUINO, CONSTANTES, MOTS_CLES
 
-_MOTS, _ARD = set(MOTS_CLES), set(ARDUINO)
+_MOTS, _ARD, _CONST = set(MOTS_CLES), set(ARDUINO), set(CONSTANTES)
 _JETONS = re.compile(r"""
     (?P<comment>//[^\n]*|/\*.*?(?:\*/|$))
   | (?P<prepro>^[ \t]*\#[^\n]*)
@@ -14,25 +14,28 @@ _JETONS = re.compile(r"""
 """, re.VERBOSE | re.DOTALL | re.MULTILINE)
 
 
-def jetons(code: str):
-    """Liste de (texte, clé de couleur ou None)."""
+def jetons(code: str, symboles: dict | None = None):
+    """Liste de (texte, clé de couleur ou None). `symboles` : {nom: clé} pour tes variables, fonctions…"""
+    symboles = symboles or {}
     res, pos = [], 0
     for m in _JETONS.finditer(code):
         if m.start() > pos:
             res.append((code[pos:m.start()], None))
         genre = m.lastgroup
         if genre == "ident":
-            genre = "mot" if m.group() in _MOTS else "arduino" if m.group() in _ARD else None
+            mot = m.group()
+            genre = ("mot" if mot in _MOTS else "arduino" if mot in _ARD else "constante" if mot in _CONST
+                     else symboles.get(mot))
         res.append((m.group(), genre))
         pos = m.end()
     res.append((code[pos:], None))
     return res
 
 
-def lignes_html(code: str, t: dict) -> list[str]:
+def lignes_html(code: str, t: dict, symboles: dict | None = None) -> list[str]:
     """Une chaîne HTML par ligne (les spans ne débordent jamais d'une ligne)."""
     lignes = [""]
-    for texte, genre in jetons(code):
+    for texte, genre in jetons(code, symboles):
         for i, morceau in enumerate(texte.split("\n")):
             if i:
                 lignes.append("")
@@ -42,5 +45,5 @@ def lignes_html(code: str, t: dict) -> list[str]:
     return lignes
 
 
-def bloc_html(code: str, t: dict) -> str:
-    return "<br>".join(l.replace("  ", "&nbsp; ") or "&nbsp;" for l in lignes_html(code, t))
+def bloc_html(code: str, t: dict, symboles: dict | None = None) -> str:
+    return "<br>".join(l.replace("  ", "&nbsp; ") or "&nbsp;" for l in lignes_html(code, t, symboles))

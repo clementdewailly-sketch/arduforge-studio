@@ -10,8 +10,8 @@ R_GENRE, R_DETAIL, R_INSERTION = (Qt.ItemDataRole.UserRole + i for i in range(3)
 
 # genre -> (libellé de la pastille, clé de couleur du thème)
 GENRES = {
-    "var": ("var", "nombre"), "fn": ("fn", "arduino"), "type": ("type", "prepro"),
-    "const": ("const", "chaine"), "arduino": ("ard", "badge_ino"), "membre": ("·", "arduino"),
+    "var": ("var", "variable"), "fn": ("fn", "fonction"), "type": ("type", "classe"),
+    "const": ("const", "constante"), "arduino": ("ard", "arduino"), "membre": ("·", "arduino"),
     "mot": ("c++", "mot"), "raccourci": ("⇥", "accent"),
 }
 
@@ -88,6 +88,8 @@ def analyser(code: str) -> list[Suggestion]:
         type_, nom = " ".join(m.group(1).split()), m.group(2)
         if type_.split()[-1].strip("*&") in _NON_TYPES or nom in _NON_TYPES:
             continue
+        if res.get(nom) and res[nom].genre == "type":
+            continue  # constructeur : le nom reste celui de la classe
         params = " ".join(m.group(3).split())
         args = [x.strip() for x in params.split(",") if x.strip()]
         if m.group(4) == ";" and args and all(len(a.split()) < 2 for a in args):
@@ -114,15 +116,37 @@ def suggestions(codes: list[str], raccourcis: dict[str, str]) -> list[Suggestion
         if nom not in vus:
             vus.add(nom)
             res.append(Suggestion(nom, "arduino", sig, f"{nom}()"))
-    for nom in ARDUINO_CONST + list(MEMBRES):
+    for nom in ARDUINO_CONST:
         if nom not in vus:
             vus.add(nom)
-            res.append(Suggestion(nom, "arduino", "Arduino"))
+            res.append(Suggestion(nom, "const", "constante Arduino"))
+    for nom in MEMBRES:
+        if nom not in vus:
+            vus.add(nom)
+            res.append(Suggestion(nom, "arduino", "objet Arduino"))
     for decl in raccourcis:
         res.append(Suggestion(decl, "raccourci", "raccourci de code"))
     for mot in MOTS:
         if mot not in vus:
             res.append(Suggestion(mot, "mot", "mot-clé C++"))
+    return res
+
+
+RE_MAJUSCULES = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def couleurs_symboles(codes: list[str]) -> dict[str, str]:
+    """{nom: clé de couleur} pour la coloration : constante, variable, fonction ou classe."""
+    res, types = {}, set()
+    for code in codes:
+        for s in analyser(code):
+            if s.genre == "type":
+                types.add(s.nom)
+            if s.genre == "const" or (s.genre == "var" and RE_MAJUSCULES.match(s.nom) and "const" in s.detail):
+                res[s.nom] = "constante"
+            else:
+                res[s.nom] = {"var": "variable", "fn": "fonction", "type": "classe"}[s.genre]
+    res.update({nom: "classe" for nom in types})  # une classe garde sa couleur même vue comme constructeur
     return res
 
 
