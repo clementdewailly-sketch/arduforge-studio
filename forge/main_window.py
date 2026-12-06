@@ -5,13 +5,13 @@ import re
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QRect, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QIcon, QDesktopServices, QFontDatabase, QKeySequence, QTextCharFormat
 from PySide6.QtSerialPort import QSerialPortInfo
 from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget, QFileDialog, QFrame, QHBoxLayout,
                                QStackedWidget,
                                QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+                               QPushButton, QToolBar, QVBoxLayout, QWidget)
 
 from . import __version__, animations, theme
 from . import mise_a_jour as maj
@@ -131,6 +131,10 @@ class FenetrePrincipale(QMainWindow):
         d.setObjectName(nom)  # nécessaire pour mémoriser la disposition
         d.setWidget(widget)
         self.addDockWidget(zone, d)
+        # panneau qui s'ouvre (ou onglet de panneau choisi) : il monte en douceur depuis le fond du thème
+        d.visibilityChanged.connect(lambda v, d=d: v and self.pile.currentWidget() is not self.accueil
+                                    and not getattr(self, "_retour_editeur", False)
+                                    and QTimer.singleShot(0, lambda: animations.apparition(d.widget())))
         return d
 
     def _construire_interface(self):
@@ -393,20 +397,34 @@ class FenetrePrincipale(QMainWindow):
         self.accueil.montrer(page)
         if self.pile.currentWidget() is not self.accueil:
             self._etat_editeur = self.saveState()  # disposition des panneaux, rétablie au retour
-            for d in self.findChildren(QDockWidget):
-                d.hide()
-            self.pile.setCurrentWidget(self.accueil)
-            animations.fondu_entree(self.accueil, 160)
+
+            def vers_accueil():
+                for d in self.findChildren(QDockWidget):
+                    d.hide()
+                self.pile.setCurrentWidget(self.accueil)
+            animations.transition(self, vers_accueil, -1, self._zone_contenu())
 
     def montrer_editeur(self):
         if self.pile.currentWidget() is self.accueil:
-            self.pile.setCurrentWidget(self.onglets)
-            animations.fondu_entree(self.onglets, 160)
-            if getattr(self, "_etat_editeur", None):
-                self.restoreState(self._etat_editeur)
-            else:
-                for d in (self.d_projets, self.d_carte, self.d_sortie):
-                    d.show()
+            def vers_editeur():
+                self._retour_editeur = True  # les panneaux arrivent avec la transition globale
+                QTimer.singleShot(60, lambda: setattr(self, "_retour_editeur", False))
+                self.pile.setCurrentWidget(self.onglets)
+                if getattr(self, "_etat_editeur", None):
+                    self.restoreState(self._etat_editeur)
+                else:
+                    for d in (self.d_projets, self.d_carte, self.d_sortie):
+                        d.show()
+            animations.transition(self, vers_editeur, 1, self._zone_contenu())
+
+    def _zone_contenu(self):
+        """Zone de la fenêtre sous le menu et la barre d'outils (ce qui change entre Accueil et éditeur)."""
+        haut = self.menuBar().geometry().bottom() + 1
+        for tb in self.findChildren(QToolBar):
+            if tb.isVisible() and tb.parentWidget() is self:
+                haut = max(haut, tb.geometry().bottom() + 1)
+        bas = self.statusBar().geometry().top() if self.statusBar().isVisible() else self.height()
+        return QRect(0, haut, self.width(), bas - haut)
 
     def _action_accueil(self, nom, obj):
         actions = {

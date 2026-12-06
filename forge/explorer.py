@@ -42,8 +42,10 @@ def role(projet, f: Path) -> tuple[str, str]:
     if f.suffix == ".ino":
         return "Onglet du croquis", "Collé au programme principal au moment de compiler"
     if f.suffix in EXT_H:
-        return ("En-tête", f"Déclarations du module {f.stem} : ce que les autres fichiers peuvent utiliser"
-                if paire else "Déclarations partagées : constantes, types, prototypes")
+        if paire:
+            return "En-tête", f"Déclarations du module {f.stem} : ce que les autres fichiers peuvent utiliser"
+        return ("Module en-tête seul", "Tout le module tient dans ce .h (fonctions inline, classes, constantes) : "
+                "un #include suffit")
     return ("Implémentation", f"Code des fonctions déclarées dans {paire.name}"
             if paire else "Code source C/C++")
 
@@ -363,17 +365,22 @@ class Explorateur(QWidget):
         self._item(racine, "section", "Programme", str(len(inos)))
         for f in inos:
             self._fichier(racine, f)
-        # un module = .h + .cpp du même nom
+        # un module = un .h, avec ou sans le .cpp du même nom
         modules, seuls = {}, []
         for f in fichiers:
-            if f.suffix != ".ino":
-                (modules.setdefault(f.with_suffix(""), []).append(f) if fichier_associe(f) else seuls.append(f))
+            if f.suffix == ".ino":
+                continue
+            if f.suffix in EXT_H or fichier_associe(f):
+                modules.setdefault(f.with_suffix(""), []).append(f)
+            else:
+                seuls.append(f)
         if modules:
             self._item(racine, "section", "Modules", str(len(modules)))
             for base, fs in modules.items():
                 rel = base.relative_to(self.projet.chemin).as_posix()
+                genre = "module" if len(fs) > 1 else "module .h seul"
                 m = self._item(racine, "module", base.name,
-                               "module  ·  src/" if rel.startswith("src/") else "module")
+                               f"{genre}  ·  src/" if rel.startswith("src/") else genre)
                 m.setData(0, R_CHEMIN, str(next(f for f in fs if f.suffix in EXT_H)))
                 for f in sorted(fs, key=lambda f: f.suffix not in EXT_H):
                     self._fichier(m, f)

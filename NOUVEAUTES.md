@@ -1,3 +1,15 @@
+## Nouveautés de la 1.3.2
+
+- **Transitions fluides aux couleurs du thème** : passage Accueil ↔ éditeur, onglets Projets/Modules, onglets des
+  fenêtres (Apparence, Aide au montage…) et panneaux qui s'ouvrent glissent et apparaissent en fondu ; le trait
+  d'accent glisse jusqu'à l'onglet choisi ; les fenêtres (Paramètres, Apparence…) arrivent en douceur.
+  Toujours réglable dans Affichage > Apparence (Complètes, Réduites, Désactivées).
+- **Modules en un seul .h** : un en-tête sans .cpp est reconnu comme un module à part entière dans le panneau Projet
+  (« module .h seul »), comme dans la bibliothèque.
+- **Schémas de montage sans ambiguïté** : un seul fil (et une seule couleur) par connexion électrique, des points
+  aux vraies jonctions, des fils qui ne se superposent jamais, un tracé calculé pour croiser le moins possible, et
+  les résistances partagées dessinées comme un composant.
+
 ## Nouveautés de la 1.3.1
 
 - **Parenthèses automatiques** : taper ( [ { " ou ' ajoute le caractère fermant, le curseur se place entre les deux.

@@ -302,11 +302,11 @@ QDockWidget::title { background: $fond; padding: 9px 12px 5px 12px; text-align: 
 QDockWidget > QWidget { background: $fond; }
 
 QTabWidget::pane { border: none; border-top: 1px solid $bordure; }
-QTabBar { background: $fond; }
+QTabBar { background: $fond; qproperty-drawBase: 0; }
 QTabBar::tab { background: transparent; color: $texte2; padding: 9px 16px; border: none;
                border-bottom: 2px solid transparent; margin-right: 2px; }
 QTabBar::tab:hover:!selected { color: $texte; }
-QTabBar::tab:selected { color: $texte; border-bottom: 2px solid $accent; }
+QTabBar::tab:selected { color: $texte; }
 QTabBar::close-button { image: url($ic_fermer); subcontrol-position: right; margin: 2px; border-radius: 4px; }
 QTabBar::close-button:hover { background: $surface2; }
 QDockWidget::close-button, QDockWidget::float-button { border: none; background: transparent; padding: 1px; border-radius: 4px; icon-size: 12px; }

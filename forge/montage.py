@@ -395,18 +395,84 @@ def _nom_broche(p, montage) -> str:
     return f"Arduino {p}"
 
 
-def couleurs_liaisons(montage) -> list[str]:
-    """Couleur conseillée de chaque fil : rouge = +, noir = masse, couleurs distinctes pour les signaux."""
-    res, i = [], 0
+def reseaux(montage):
+    """Regroupe les broches reliées directement (même potentiel) en réseaux.
+
+    Une résistance en série (via) sépare deux réseaux. Elle est dessinée « en ligne » quand la broche d'arrivée
+    n'a pas d'autre fil ; sinon elle devient un petit composant à part, pour qu'aucun fil ne se superpose.
+    Retourne (composants, liaisons_directes, reseaux, en_ligne) :
+      reseaux : liste de listes de broches ; en_ligne : {broche_arrivee: (broche_depart, valeur)}.
+    """
+    composants = [dict(c) for c in montage["composants"]]
+    degre = {}
     for de, vers, _ in montage["liaisons"]:
-        if _est_alim(de) or _est_alim(vers):
-            res.append("#ef4444")
-        elif _est_masse(de) or _est_masse(vers):
-            res.append("noir")
-        else:
-            res.append(COULEURS_FILS[i % len(COULEURS_FILS)])
-            i += 1
-    return res
+        degre[de] = degre.get(de, 0) + 1
+        degre[vers] = degre.get(vers, 0) + 1
+    directes, en_ligne, n_r = [], {}, 0
+    for de, vers, via in montage["liaisons"]:
+        if not via:
+            directes.append((de, vers))
+        elif degre[vers] == 1 and "." in vers:
+            en_ligne[vers] = (de, via)
+        else:  # résistance qui devient un composant, placée juste après celui de la broche d'arrivée
+            n_r += 1
+            rid = f"_r{n_r}"
+            cible = vers.split(".")[0] if "." in vers else None
+            pos = next((k + 1 for k, c in enumerate(composants) if c["id"] == cible), len(composants))
+            composants.insert(pos, {"id": rid, "nom": f"Résistance {via}", "broches": [("1", "Patte 1"),
+                                                                                     ("2", "Patte 2")]})
+            directes += [(de, f"{rid}.1"), (f"{rid}.2", vers)]
+    parent = {}
+
+    def racine(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in directes:
+        parent[racine(a)] = racine(b)
+    for b in en_ligne:  # l'arrivée d'une résistance en ligne est reliée au réseau de son départ par le dessin
+        racine(b)
+    groupes = {}
+    for x in list(parent):
+        if x not in en_ligne:
+            groupes.setdefault(racine(x), []).append(x)
+    for b, (de, _) in en_ligne.items():
+        racine(de)
+        groupes.setdefault(racine(de), [de])
+    return composants, directes, list(groupes.values()), en_ligne
+
+
+def _couleur_reseau(broches, rang) -> str:
+    if any(_est_alim(b) for b in broches):
+        return "#ef4444"
+    if any(_est_masse(b) for b in broches):
+        return "noir"
+    return COULEURS_FILS[rang % len(COULEURS_FILS)]
+
+
+def couleurs_reseaux(montage) -> dict:
+    """{broche: couleur} : un réseau = une couleur (rouge = +, noir = masse, sinon une couleur distincte)."""
+    _, _, res, en_ligne = reseaux(montage)
+    couleurs, rang = {}, 0
+    ordre = sorted(res, key=lambda r: min(ORDRE_CARTE.index(b) if b in ORDRE_CARTE else 99 for b in r))
+    for r in ordre:
+        c = _couleur_reseau(r, rang)
+        if c not in ("#ef4444", "noir"):
+            rang += 1
+        for b in r:
+            couleurs[b] = c
+    for b, (de, _) in en_ligne.items():
+        couleurs[b] = couleurs.get(de, COULEURS_FILS[0])
+    return couleurs
+
+
+def couleurs_liaisons(montage) -> list[str]:
+    """Couleur conseillée de chaque fil (celle du réseau de sa broche de départ)."""
+    c = couleurs_reseaux(montage)
+    return [c.get(de) or c.get(vers) or COULEURS_FILS[0] for de, vers, _ in montage["liaisons"]]
 
 
 def texte_montage(m) -> str:
@@ -424,9 +490,19 @@ def texte_montage(m) -> str:
 # Schéma dessiné (QPainter)
 # ==========================================================================
 class Schema(QWidget):
-    """Carte à gauche (broches utilisées), composants à droite, fils orthogonaux dans un couloir."""
+    """Carte (et alim externe) à gauche, composants à droite, un « tronc » vertical par réseau électrique.
+
+    Règles de lisibilité :
+    - un réseau = un seul tronc et une seule couleur ; un point marque chaque vraie connexion ;
+    - les broches de gauche et de droite sont décalées d'une demi-ligne : jamais deux fils sur la même horizontale ;
+    - l'ordre des troncs est choisi pour avoir le moins de croisements possible (et aucun qui ressemble à
+      une connexion) ;
+    - aux croisements, le fil du dessus est entouré d'un liseré : on voit qu'ils ne se touchent pas.
+    """
     LIGNE = 24
-    PAS_COULOIR = 13
+    PAS = 16
+    X_GAUCHE = 166.0
+    ZONE_R = 118
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -445,39 +521,93 @@ class Schema(QWidget):
     def sizeHint(self):
         return QSize(760, int(self._calcul["hauteur"]) if self._calcul else 300)
 
+    # --- disposition -------------------------------------------------------
+    def _boites(self, colonne, haut, x, larg):
+        """Empile des boîtes ; renvoie (boîtes, positions des broches, bas)."""
+        L, boites, pos, y = self.LIGNE, [], {}, haut
+        for titre, genre, broches in colonne:
+            h = 42 + L * len(broches)  # en-tête 36 + broches + marge ; h + 30 reste multiple de 24
+            boites.append((titre, QRectF(x, y, larg, h), genre))
+            for k, (cle, lib) in enumerate(broches):
+                pos[cle] = (y + 48 + L * k, lib)
+            y += h + 30
+        return boites, pos, y - 30
+
     def _disposer(self):
         m = self.montage
-        utilisees = {p for l in m["liaisons"] for p in l[:2] if "." not in p}
+        composants, _, res, en_ligne = reseaux(m)
+        utilisees = {b for r in res for b in r} | set(en_ligne)
         carte = [p for p in ORDRE_CARTE if p in utilisees]
         ext = [p for p in ORDRE_EXT if p in utilisees]
-        L = self.LIGNE
-        y = 40.0
-        pos = {}  # broche -> (x_bord, y, côté) ; côté +1 = sort à droite
-        boites = []
-        h_carte = 34 + L * len(carte) + 8
-        boites.append(("Arduino Uno", QRectF(16, y, 150, h_carte), "carte"))
-        for i, p in enumerate(carte):
-            pos[p] = (166.0, y + 34 + L * i + L / 2)
-        y_ext = y + h_carte + 26
+        gauche = [("Arduino Uno", "carte", [(p, p) for p in carte])]
         if ext:
-            h = 34 + L * len(ext) + 8
-            boites.append(("Alim externe", QRectF(16, y_ext, 150, h), "ext"))
-            for i, p in enumerate(ext):
-                pos[p] = (166.0, y_ext + 34 + L * i + L / 2)
-            y_ext += h
-        n = len(m["liaisons"])
-        x_couloir = 166 + 22
-        x_comp = x_couloir + n * self.PAS_COULOIR + 120
-        y = 40.0
-        for c in m["composants"]:
-            h = 34 + L * len(c["broches"]) + 8
-            boites.append((c["nom"], QRectF(x_comp, y, 250, h), "comp"))
-            for i, (b, _) in enumerate(c["broches"]):
-                pos[f"{c['id']}.{b}"] = (x_comp, y + 34 + L * i + L / 2)
-            y += h + 22
-        return {"pos": pos, "boites": boites, "x_couloir": x_couloir, "x_comp": x_comp,
-                "hauteur": max(y, y_ext) + 24, "largeur": x_comp + 250 + 16}
+            gauche.append(("Alim externe", "ext", [(p, {"EXT+": "+", "EXT-": "−"}[p]) for p in ext]))
+        droite = [(c["nom"], "resistance" if c["id"].startswith("_r") else "comp",
+                   [(f"{c['id']}.{b}", lib) for b, lib in c["broches"]]) for c in composants]
+        n = len(res)
+        x_couloir = self.X_GAUCHE + 30
+        x_comp = x_couloir + max(0, n - 1) * self.PAS + self.ZONE_R
+        b_g, pos_g, bas_g = self._boites(gauche, 24, 16, self.X_GAUCHE - 16)  # broches gauches : y ≡ 0 (mod 24)
+        b_d, pos_d, bas_d = self._boites(droite, 36, x_comp, 250)                # broches droites : y ≡ 12 (mod 24)
 
+        # branches de chaque réseau : (y, côté) ; côté -1 = broche de gauche, +1 = broche de droite
+        def y_de(b):
+            return (pos_g.get(b) or pos_d.get(b))[0]
+
+        branches = []
+        for r in res:
+            br = [(y_de(b), -1 if b in pos_g else 1, b) for b in r]
+            br += [(y_de(arr), 1, arr) for arr, (de, _) in en_ligne.items() if de in r]  # fil de la résistance
+            branches.append(br)
+        ordre = self._meilleur_ordre(branches)
+        lanes = {k: x_couloir + rang * self.PAS for rang, k in enumerate(ordre)}
+        return {"pos_g": pos_g, "pos_d": pos_d, "boites": b_g + b_d, "branches": branches, "lanes": lanes,
+                "res": res, "en_ligne": en_ligne, "x_comp": x_comp, "composants": composants,
+                "hauteur": max(bas_g, bas_d) + 24, "largeur": x_comp + 250 + 16}
+
+    @staticmethod
+    def _cout(a, b):
+        """Coût si le tronc a est à gauche du tronc b."""
+        def tronc(br):
+            ys = [y for y, _, _ in br]
+            return min(ys), max(ys)
+
+        cout = 0
+        ha, hb = tronc(a), tronc(b)
+        for y, cote, _ in a:  # branche de a qui traverse le tronc de b (b est à droite de a)
+            if cote == 1 and hb[0] <= y <= hb[1]:
+                cout += 60 if y in hb else 1  # croiser le bout d'un tronc ressemble à une connexion
+        for y, cote, _ in b:  # branche de b qui traverse le tronc de a (a est à gauche de b)
+            if cote == -1 and ha[0] <= y <= ha[1]:
+                cout += 60 if y in ha else 1
+        for ya, ca, _ in a:  # deux branches sur la même horizontale qui se recouvrent
+            for yb, cb, _ in b:
+                if ya == yb and ca == -1 and cb == 1:
+                    cout += 200
+        return cout
+
+    def _meilleur_ordre(self, branches):
+        """Ordre des troncs (gauche → droite) qui minimise le coût : programmation dynamique sur les sous-ensembles."""
+        n = len(branches)
+        c = [[self._cout(branches[i], branches[j]) if i != j else 0 for j in range(n)] for i in range(n)]
+        if n > 12:  # garde-fou (aucun montage n'en a autant)
+            return list(range(n))
+        meilleur = {0: (0, [])}
+        for masque in range(1 << n):
+            if masque not in meilleur:
+                continue
+            base, chemin = meilleur[masque]
+            for k in range(n):
+                if masque & (1 << k):
+                    continue
+                # k se place à droite de tous ceux déjà posés
+                v = base + sum(c[i][k] for i in chemin)
+                nm = masque | (1 << k)
+                if nm not in meilleur or v < meilleur[nm][0]:
+                    meilleur[nm] = (v, chemin + [k])
+        return meilleur[(1 << n) - 1][1]
+
+    # --- dessin -------------------------------------------------------------
     def paintEvent(self, _):
         if not self.montage or not self._calcul:
             return
@@ -491,71 +621,84 @@ class Schema(QWidget):
         police.setPointSizeF(9)
         p.setFont(police)
         fm = QFontMetrics(police)
+        sombre = t["sombre"]
 
-        # boîtes
         for titre, r, genre in c["boites"]:
-            fond = {"carte": "#0f5e73" if t["sombre"] else "#d9f0f5", "ext": "#5a3a12" if t["sombre"] else "#fbeacd"}
+            fond = {"carte": "#0f5e73" if sombre else "#d9f0f5", "ext": "#5a3a12" if sombre else "#fbeacd"}
             p.setPen(QPen(QColor(t["bordure"]), 1.2))
             p.setBrush(QColor(fond.get(genre, t["surface"])))
             p.drawRoundedRect(r, 8, 8)
-            p.setPen(QColor("#ffffff" if t["sombre"] and genre != "comp" else t["texte"]))
+            p.setPen(QColor("#ffffff" if sombre and genre in fond else t["texte"]))
             f = QFont(police)
             f.setBold(True)
             p.setFont(f)
-            p.drawText(r.adjusted(10, 6, -10, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            p.drawText(r.adjusted(10, 8, -10, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                        fm.elidedText(titre, Qt.TextElideMode.ElideRight, int(r.width() - 20)))
             p.setFont(police)
 
-        # étiquettes de broches
-        for nom, (x, y, ) in ((k, v[:2]) for k, v in c["pos"].items()):
-            if "." in nom:
-                cid, b = nom.split(".", 1)
-                comp = next(cc for cc in self.montage["composants"] if cc["id"] == cid)
-                lib = dict(comp["broches"])[b]
-                p.setPen(QColor(t["texte"]))
-                p.drawText(QRectF(x + 12, y - 10, 232, 20), Qt.AlignmentFlag.AlignVCenter,
-                           fm.elidedText(lib, Qt.TextElideMode.ElideRight, 230))
-            else:
-                lib = {"EXT+": "+", "EXT-": "−"}.get(nom, nom)
-                if nom.startswith("D") and int(nom[1:]) in PWM_UNO:
-                    lib += " ~"
-                p.setPen(QColor("#ffffff" if t["sombre"] else t["texte"]))
-                p.drawText(QRectF(x - 140, y - 10, 128, 20),
-                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, lib)
-            p.setPen(QPen(QColor(t["texte2"]), 1))
-            p.setBrush(QColor(t["surface2"]))
-            p.drawEllipse(QPointF(x, y), 4, 4)
+        for cle, (y, lib) in c["pos_g"].items():
+            if cle.startswith("D") and int(cle[1:]) in PWM_UNO:
+                lib += " ~"
+            p.setPen(QColor("#ffffff" if sombre else t["texte"]))
+            p.drawText(QRectF(self.X_GAUCHE - 140, y - 10, 128, 20),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, lib)
+        for cle, (y, lib) in c["pos_d"].items():
+            p.setPen(QColor(t["texte"]))
+            p.drawText(QRectF(c["x_comp"] + 12, y - 10, 232, 20), Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(lib, Qt.TextElideMode.ElideRight, 230))
 
-        # fils : départ -> couloir -> arrivée
-        couleurs = couleurs_liaisons(self.montage)
-        masse = "#d4d4d8" if t["sombre"] else "#18181b"
-        for i, ((de, vers, via), coul) in enumerate(zip(self.montage["liaisons"], couleurs)):
-            x1, y1 = c["pos"][de][:2]
-            x2, y2 = c["pos"][vers][:2]
-            xc = c["x_couloir"] + i * self.PAS_COULOIR
-            chemin = QPainterPath(QPointF(x1, y1))
-            chemin.lineTo(xc, y1)  # entre composants aussi : on passe par le couloir
-            chemin.lineTo(xc, y2)
-            chemin.lineTo(x2, y2)
-            couleur = QColor(masse if coul == "noir" else coul)
+        couleurs = couleurs_reseaux(self.montage)
+        masse = "#d4d4d8" if sombre else "#18181b"
+
+        def qcouleur(b):
+            col = couleurs.get(b, COULEURS_FILS[0])
+            return QColor(masse if col == "noir" else col)
+
+        fils = []  # (chemin, couleur, rang du tronc) : dessinés du tronc le plus à gauche au plus à droite
+        points = []
+        resistances = []
+        for k, br in enumerate(c["branches"]):
+            x = c["lanes"][k]
+            coul = qcouleur(br[0][2])
+            ys = sorted(y for y, _, _ in br)
+            chemin = QPainterPath()
+            if ys[0] != ys[-1]:
+                chemin.moveTo(x, ys[0])
+                chemin.lineTo(x, ys[-1])
+            for y, cote, b in br:
+                if b in c["en_ligne"]:  # fil qui traverse une résistance avant d'arriver
+                    via = c["en_ligne"][b][1]
+                    xr = c["x_comp"] - self.ZONE_R / 2 + 8
+                    chemin.moveTo(x, y)
+                    chemin.lineTo(c["x_comp"], y)
+                    resistances.append((xr, y, via, coul))
+                else:
+                    chemin.moveTo(x, y)
+                    chemin.lineTo(self.X_GAUCHE if cote == -1 else c["x_comp"], y)
+                points.append((self.X_GAUCHE if cote == -1 else c["x_comp"], y, coul, 3.2))
+            # point de jonction : là où plus de deux fils se rejoignent
+            if len(br) >= 3:
+                for y, _, _ in br:
+                    points.append((x, y, coul, 3.6))
+            fils.append((k, chemin, coul))
+
+        for k, chemin, coul in sorted(fils, key=lambda f: c["lanes"][f[0]]):
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(t["editeur"]), 5.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                          Qt.PenJoinStyle.RoundJoin))
-            p.drawPath(chemin)  # liseré : on voit quel fil passe dessus
-            p.setPen(QPen(couleur, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setPen(QPen(QColor(t["editeur"]), 6.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap,
+                          Qt.PenJoinStyle.MiterJoin))
+            p.drawPath(chemin)  # liseré : un fil qui passe par-dessus ne « touche » pas l'autre
+            p.setPen(QPen(coul, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.drawPath(chemin)
-            p.setBrush(couleur)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(QPointF(x1, y1), 3.2, 3.2)
-            p.drawEllipse(QPointF(x2, y2), 3.2, 3.2)
-            if via:  # résistance en série, dessinée sur le dernier segment
-                xr = (max(xc, c["x_comp"] - 112) + x2) / 2
-                r = QRectF(xr - 20, y2 - 6, 40, 12)
-                p.setPen(QPen(couleur, 1.6))
-                p.setBrush(QColor(t["surface"]))
-                p.drawRect(r)
-                p.setPen(QColor(t["texte"]))
-                p.drawText(QRectF(xr - 40, y2 - 22, 80, 14), Qt.AlignmentFlag.AlignCenter, via)
+        p.setPen(Qt.PenStyle.NoPen)
+        for x, y, coul, r in points:
+            p.setBrush(coul)
+            p.drawEllipse(QPointF(x, y), r, r)
+        for xr, y, via, coul in resistances:
+            p.setPen(QPen(coul, 1.6))
+            p.setBrush(QColor(t["surface"]))
+            p.drawRect(QRectF(xr - 20, y - 6, 40, 12))
+            p.setPen(QColor(t["texte"]))
+            p.drawText(QRectF(xr - 40, y - 22, 80, 14), Qt.AlignmentFlag.AlignCenter, via)
         p.end()
 
 

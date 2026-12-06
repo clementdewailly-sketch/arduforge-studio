@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QLis
 from . import __version__
 from . import theme as themes
 from .explorer import dessiner_badge
+from . import animations
 
 R_CHEMIN, R_TITRE, R_SOUS, R_META, R_BADGES, R_PUCE = (Qt.ItemDataRole.UserRole + i for i in range(6))
 
@@ -165,7 +166,9 @@ class Accueil(QWidget):
         self.onglets.addTab("Projets")
         self.onglets.addTab("Modules")
         self.pages = QStackedWidget()
-        self.onglets.currentChanged.connect(self.pages.setCurrentIndex)
+        self.onglets.currentChanged.connect(
+            lambda i: i != self.pages.currentIndex() and animations.transition(
+                self.pages, lambda: self.pages.setCurrentIndex(i), 1 if i > self.pages.currentIndex() else -1))
 
         # --- page Projets ----------------------------------------------------
         def bouton(texte, action, defaut=False, aide=""):

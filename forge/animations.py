@@ -3,11 +3,11 @@
 Trois niveaux (Affichage > Apparence) : complètes, réduites (plus courtes), désactivées.
 Toutes les durées passent par duree() : rien ne bloque l'interface, tout reste interruptible.
 """
-from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPersistentModelIndex,
-                            QPropertyAnimation, QTimer, QVariantAnimation, Qt)
-from PySide6.QtGui import QColor
+from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPersistentModelIndex, QPoint,
+                            QPropertyAnimation, QRect, QRectF, QTimer, QVariantAnimation, Qt)
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QDialog, QGraphicsOpacityEffect, QLabel, QProxyStyle, QPushButton,
-                               QStyle, QToolButton, QWidget)
+                               QStackedWidget, QStyle, QTabBar, QTabWidget, QToolButton, QWidget)
 
 NIVEAUX = {"completes": ("Complètes", 1.0), "reduites": ("Réduites", 0.5), "aucune": ("Désactivées", 0.0)}
 _facteur = 1.0
@@ -60,6 +60,162 @@ def fondu_entree(widget: QWidget, ms=140):
     anim.setEndValue(1.0)
     anim.setEasingCurve(QEasingCurve.Type.OutCubic)
     anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+
+# --------------------------------------------------------------------------
+# Transitions entre pages (Accueil ↔ éditeur, onglets, panneaux) : glissé + fondu aux couleurs du thème
+# --------------------------------------------------------------------------
+class _Transition(QWidget):
+    """Voile posé sur la zone qui change : l'ancienne vue glisse et s'efface, la nouvelle arrive.
+    On anime des images (aucun effet sur les vrais widgets) : fluide même pour l'éditeur."""
+    GLISSE = 26
+
+    def __init__(self, hote: QWidget, zone: QRect, ancien: QPixmap | None, nouveau: QPixmap, sens: int, ms: int):
+        super().__init__(hote)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setObjectName("_transition")
+        self.ancien, self.nouveau, self.sens, self.p = ancien, nouveau, sens, 0.0
+        self.setGeometry(zone)
+        self.raise_()
+        self.show()
+        self.anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=ms)
+        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.anim.valueChanged.connect(self._pas)
+        self.anim.finished.connect(self.deleteLater)
+        self.anim.start()
+
+    def _pas(self, v):
+        self.p = float(v)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.fillRect(self.rect(), QColor(_theme.get("fond", "#101418")))
+        d = self.GLISSE * self.sens
+        if self.ancien is not None:
+            p.setOpacity(max(0.0, 1.0 - self.p * 1.6))  # l'ancienne vue part vite
+            p.drawPixmap(QPoint(round(-d * self.p), 0), self.ancien)
+        p.setOpacity(self.p)
+        p.drawPixmap(QPoint(round(d * (1 - self.p)), 0), self.nouveau)
+        if 0 < self.p < 1 and _theme.get("accent"):  # fin trait d'accent qui balaie la zone
+            c = QColor(_theme["accent"])
+            c.setAlphaF(0.55 * (1 - self.p))
+            p.setOpacity(1.0)
+            p.fillRect(QRectF(0, 0, self.width() * self.p, 2), c)
+        p.end()
+
+
+def _retirer_transitions(hote: QWidget):
+    for t in hote.findChildren(_Transition):
+        t.hide()
+        t.deleteLater()
+
+
+def _image(w: QWidget, zone: QRect | None = None) -> QPixmap:
+    return w.grab(zone) if zone is not None else w.grab()
+
+
+def transition(hote: QWidget, changer, sens: int = 1, zone: QRect | None = None, ms: int = 260):
+    """Applique changer() puis anime le passage de l'ancienne à la nouvelle vue dans `zone` de `hote`."""
+    d = duree(ms)
+    if d <= 0 or not hote.isVisible():
+        changer()
+        return
+    _retirer_transitions(hote)
+    zone = QRect(zone) if zone is not None else hote.rect()
+    ancien = _image(hote, zone)
+    changer()
+    QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)  # disposition à jour avant la capture
+    nouveau = _image(hote, zone)
+    _Transition(hote, zone, ancien, nouveau, sens, d)
+
+
+def apparition(w: QWidget, ms: int = 220):
+    """Fait monter un widget depuis la couleur de fond du thème (panneau qui s'ouvre)."""
+    d = duree(ms)
+    hote = w.parentWidget()
+    if d <= 0 or hote is None or not w.isVisible() or w.width() < 8:
+        return
+    _retirer_transitions(hote)
+    _Transition(hote, w.geometry(), None, w.grab(), 1, d)
+
+
+def _brancher_onglets(tw: QTabWidget):
+    """Glissé entre les pages d'un QTabWidget, dans le sens de l'onglet choisi."""
+    if tw.property("_anime"):
+        return
+    tw.setProperty("_anime", True)
+    pile = tw.findChild(QStackedWidget)
+    etat = {"avant": tw.currentIndex()}
+
+    def change(i):
+        avant, etat["avant"] = etat["avant"], i
+        d = duree(240)
+        if d <= 0 or not tw.isVisible() or pile is None or avant < 0 or avant == i or tw.widget(avant) is None:
+            return
+        _retirer_transitions(tw)
+        ancien = tw.widget(avant).grab()
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        _Transition(tw, pile.geometry(), ancien, tw.widget(i).grab(), 1 if i > avant else -1, d)
+
+    tw.currentChanged.connect(change)
+
+
+class IndicateurOnglets(QWidget):
+    """Trait d'accent qui glisse jusqu'à l'onglet choisi (remplace le soulignement statique)."""
+
+    def __init__(self, barre: QTabBar):
+        super().__init__(barre)
+        self.barre = barre
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.anim = QPropertyAnimation(self, b"geometry", self)
+        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        barre.currentChanged.connect(lambda _: self.placer(True))
+        barre.tabMoved.connect(lambda *_: self.placer(False))
+        barre.installEventFilter(self)
+        QTimer.singleShot(0, lambda: self.placer(False))
+
+    def _cible(self) -> QRect | None:
+        i = self.barre.currentIndex()
+        if i < 0:
+            return None
+        r = self.barre.tabRect(i)
+        bas = self.barre.shape() not in (QTabBar.Shape.RoundedSouth, QTabBar.Shape.TriangularSouth)
+        return QRect(r.left() + 6, r.bottom() - 1 if bas else r.top(), max(0, r.width() - 12), 2)
+
+    def placer(self, anime: bool):
+        try:
+            cible = self._cible()
+        except RuntimeError:
+            return
+        if cible is None:
+            self.hide()
+            return
+        self.show()
+        self.raise_()
+        self.anim.stop()
+        d = duree(220)
+        if anime and d > 0 and self.geometry().width() > 0:
+            self.anim.setDuration(d)
+            self.anim.setStartValue(self.geometry())
+            self.anim.setEndValue(cible)
+            self.anim.start()
+        else:
+            self.setGeometry(cible)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.LayoutRequest):
+            QTimer.singleShot(0, lambda: self.placer(False))
+        return False
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(_theme.get("accent", "#2dd4bf")))
+        p.drawRoundedRect(QRectF(self.rect()), 1, 1)
+        p.end()
 
 
 # --------------------------------------------------------------------------
@@ -150,13 +306,39 @@ class AnimateurSurvol(QObject):
 
 
 class AnimateurFenetres(QObject):
-    """Fondu d'entrée des boîtes de dialogue."""
+    """Entrée des fenêtres (fondu + légère montée), onglets animés partout."""
 
     def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Type.Show and isinstance(obj, QDialog) and not obj.property("_fondu"):
-            obj.setProperty("_fondu", True)
-            fondu_entree(obj, 130)
+        t = ev.type()
+        if t == QEvent.Type.Show and isinstance(obj, QDialog) and obj.isWindow():
+            self._entree(obj)
+        elif t == QEvent.Type.Polish:
+            if isinstance(obj, QTabWidget):
+                _brancher_onglets(obj)
+            elif isinstance(obj, QTabBar) and not obj.property("_indicateur"):
+                obj.setProperty("_indicateur", True)
+                IndicateurOnglets(obj)
         return False
+
+    @staticmethod
+    def _entree(fen: QDialog):
+        d = duree(200)
+        if d <= 0:
+            return
+        fen.setWindowOpacity(0.0)
+        arrivee = fen.pos()
+        anim = QVariantAnimation(fen, startValue=0.0, endValue=1.0, duration=d)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def pas(v, fen=fen, arrivee=arrivee):
+            try:
+                fen.setWindowOpacity(float(v))
+                fen.move(arrivee + QPoint(0, round(12 * (1 - float(v)))))
+            except RuntimeError:
+                pass
+
+        anim.valueChanged.connect(pas)
+        QTimer.singleShot(0, lambda: (pas(0.0), anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)))
 
 
 class StyleReactif(QProxyStyle):
