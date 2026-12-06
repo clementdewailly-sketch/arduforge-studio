@@ -1,3 +1,14 @@
+## Nouveautés de la 1.4.0
+
+- **Profils de transition** (Affichage > Apparence > Général > Transitions, bouton « ▶ Essayer ») :
+  - **Onde** : la nouvelle vue se révèle dans un cercle qui part de l'endroit où tu as cliqué, avec des anneaux
+    qui filent comme un impact sur l'eau, dans la couleur d'accent du thème. Leur taille suit celle de la fenêtre.
+  - **Balayage lumineux** : un bord incliné traverse l'écran avec une lueur d'accent.
+  - **Glissé**, **Zoom doux** et **Fondu**.
+- **Amplitude** réglable : Discrète, Normale ou Forte.
+- **Onde au clic** sur les boutons et les onglets (désactivable).
+- Toutes les transitions restent courtes et ne bloquent jamais l'interface ; « Animations : Désactivées » coupe tout.
+
 ## Nouveautés de la 1.3.2
 
 - **Transitions fluides aux couleurs du thème** : passage Accueil ↔ éditeur, onglets Projets/Modules, onglets des

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QS
 from . import theme as themes
 
 DESIGNS = {
-    "structure": ("Structuré", "Sections claires ; chaque module .h + .cpp est regroupé"),
+    "structure": ("Structuré", "Sections claires ; chaque module (.h, avec ou sans .cpp) est regroupé"),
     "cartes": ("Cartes", "Chaque fichier en carte avec son rôle, sa taille et sa date"),
     "arbre": ("Arborescence", "Arbre compact de tous les projets, comme un explorateur classique"),
 }

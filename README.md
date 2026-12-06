@@ -75,7 +75,8 @@ Affichage > Apparence > **Personnaliser les couleurs** : 31 couleurs réglables,
 
 Onglet **Couleurs du code** : un preset par catégorie (variables, fonctions, constantes, classes, mots-clés, chaînes,
 nombres, commentaires, #include, fonctions Arduino), qui garde sa couleur quel que soit le thème. Le même onglet
-Général règle les animations (Complètes, Réduites, Désactivées).
+Général règle les animations (Complètes, Réduites, Désactivées), le profil de transition (Onde, Balayage
+lumineux, Glissé, Zoom doux, Fondu), leur amplitude et l'onde au clic sur les boutons.
 Les thèmes **VS Code sombre** et **VS Code clair** reprennent les couleurs de Visual Studio Code. Le groupe
 **« Tes symboles et constantes »** colore à part les constantes (`OUTPUT`, `INPUT`, `HIGH`, `LED_BUILTIN`,
 tes `#define` et `const`), tes variables, tes fonctions et tes classes — y compris celles des modules importés.

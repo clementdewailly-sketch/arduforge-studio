@@ -247,6 +247,29 @@ class DialogueApparence(QDialog):
         f.addRow("Police du code :", self.police)
         f.addRow("Taille :", self.taille)
         f.addRow("Animations :", self.anim)
+        self.anim_init = (reglages.value("transition", "onde"), reglages.value("amplitude", "normale"),
+                          str(reglages.value("ondes_clic", True)).lower() != "false")
+        self.profil = QComboBox()
+        for cle, nom in animations.PROFILS.items():
+            self.profil.addItem(nom, cle)
+        self.profil.setCurrentIndex(max(0, self.profil.findData(self.anim_init[0])))
+        self.amplitude = QComboBox()
+        for cle, (nom, _) in animations.AMPLITUDES.items():
+            self.amplitude.addItem(nom, cle)
+        self.amplitude.setCurrentIndex(max(0, self.amplitude.findData(self.anim_init[1])))
+        self.ondes = QCheckBox("Petite onde au clic sur les boutons et onglets", checked=self.anim_init[2])
+        essayer = QPushButton("▶ Essayer", autoDefault=False)
+        essayer.setToolTip("Rejoue la transition sur cette fenêtre")
+        essayer.clicked.connect(self._essayer_transition)
+        ligne_t = QHBoxLayout()
+        ligne_t.addWidget(self.profil, 1)
+        ligne_t.addWidget(essayer)
+        for w in (self.profil, self.amplitude):
+            w.currentIndexChanged.connect(self._maj_transitions)
+        self.ondes.toggled.connect(self._maj_transitions)
+        f.addRow("Transitions :", ligne_t)
+        f.addRow("Amplitude :", self.amplitude)
+        f.addRow("", self.ondes)
         from . import editor
         self.paires_initial = editor.PAIRES_AUTO
         self.paires = QCheckBox("Fermer automatiquement ( ) [ ] { } et les guillemets", checked=editor.PAIRES_AUTO)
@@ -414,9 +437,20 @@ class DialogueApparence(QDialog):
         self.coloration_apercu.appliquer_theme(t)
         self.coloration_apercu.rehighlight()
 
+    def _maj_transitions(self):
+        animations.configurer(self.profil.currentData(), self.amplitude.currentData(), self.ondes.isChecked())
+
+    def _essayer_transition(self):
+        """Rejoue la transition choisie sur la fenêtre (depuis le bouton « Essayer »)."""
+        onglets = self.findChild(QTabWidget)
+        animations.transition(onglets, lambda: None, 1)
+
     def _valider(self):
         self.r.setValue("presets", json.dumps(self._choix_presets()))
         self.r.setValue("animations", self.anim.currentData())
+        self.r.setValue("transition", self.profil.currentData())
+        self.r.setValue("amplitude", self.amplitude.currentData())
+        self.r.setValue("ondes_clic", self.ondes.isChecked())
         self.r.setValue("paires_auto", self.paires.isChecked())
         self.accept()
 
@@ -425,6 +459,7 @@ class DialogueApparence(QDialog):
         from . import editor
         editor.PAIRES_AUTO = self.paires_initial
         animations.definir(self.anim_initial, themes.get(self.initial[0]))
+        animations.configurer(*self.anim_init)
         self.appliquer_fn(*self.initial)
         super().reject()
 

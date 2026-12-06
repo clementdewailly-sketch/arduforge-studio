@@ -342,6 +342,8 @@ class FenetrePrincipale(QMainWindow):
         t = theme.get(nom)
         theme.appliquer(QApplication.instance(), nom)
         animations.definir(self.r.value("animations", "completes"), t)
+        animations.configurer(self.r.value("transition", "onde"), self.r.value("amplitude", "normale"),
+                              str(self.r.value("ondes_clic", True)).lower() != "false")
         self.console.couleurs = t
         for i, ed in enumerate(self._editeurs()):
             ed.appliquer_theme(nom)

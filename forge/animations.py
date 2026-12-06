@@ -3,14 +3,24 @@
 Trois niveaux (Affichage > Apparence) : complètes, réduites (plus courtes), désactivées.
 Toutes les durées passent par duree() : rien ne bloque l'interface, tout reste interruptible.
 """
-from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPersistentModelIndex, QPoint,
+import math
+import time
+
+from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPersistentModelIndex, QPoint, QPointF,
                             QPropertyAnimation, QRect, QRectF, QTimer, QVariantAnimation, Qt)
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (QApplication, QDialog, QGraphicsOpacityEffect, QLabel, QProxyStyle, QPushButton,
                                QStackedWidget, QStyle, QTabBar, QTabWidget, QToolButton, QWidget)
 
 NIVEAUX = {"completes": ("Complètes", 1.0), "reduites": ("Réduites", 0.5), "aucune": ("Désactivées", 0.0)}
+PROFILS = {"onde": "Onde (impact sur l'eau)", "glisse": "Glissé", "balayage": "Balayage lumineux",
+           "zoom": "Zoom doux", "fondu": "Fondu"}
+AMPLITUDES = {"discrete": ("Discrète", 0.6), "normale": ("Normale", 1.0), "forte": ("Forte", 1.5)}
 _facteur = 1.0
+_profil = "onde"
+_amplitude = 1.0
+_ondes_clic = True
+_dernier_clic: tuple[QPoint, float] | None = None  # position globale et heure du dernier clic
 _theme: dict = {}
 
 
@@ -24,6 +34,17 @@ def definir(niveau: str, theme: dict | None = None):
         for effet in (Qt.UIEffect.UI_AnimateMenu, Qt.UIEffect.UI_FadeMenu, Qt.UIEffect.UI_AnimateCombo,
                       Qt.UIEffect.UI_AnimateTooltip, Qt.UIEffect.UI_FadeTooltip):
             app.setEffectEnabled(effet, _facteur > 0)
+
+
+def configurer(profil: str | None = None, amplitude: str | None = None, ondes_clic: bool | None = None):
+    """Profil de transition, amplitude des effets, onde au clic sur les boutons."""
+    global _profil, _amplitude, _ondes_clic
+    if profil is not None:
+        _profil = profil if profil in PROFILS else "onde"
+    if amplitude is not None:
+        _amplitude = AMPLITUDES.get(amplitude, AMPLITUDES["normale"])[1]
+    if ondes_clic is not None:
+        _ondes_clic = bool(ondes_clic)
 
 
 def definir_theme(theme: dict):
@@ -66,20 +87,32 @@ def fondu_entree(widget: QWidget, ms=140):
 # Transitions entre pages (Accueil ↔ éditeur, onglets, panneaux) : glissé + fondu aux couleurs du thème
 # --------------------------------------------------------------------------
 class _Transition(QWidget):
-    """Voile posé sur la zone qui change : l'ancienne vue glisse et s'efface, la nouvelle arrive.
-    On anime des images (aucun effet sur les vrais widgets) : fluide même pour l'éditeur."""
-    GLISSE = 26
+    """Voile posé sur la zone qui change, qui anime le passage de l'ancienne vue à la nouvelle.
 
-    def __init__(self, hote: QWidget, zone: QRect, ancien: QPixmap | None, nouveau: QPixmap, sens: int, ms: int):
+    On anime des images (aucun effet sur les vrais widgets) : fluide même avec un gros fichier ouvert.
+    Profils : onde (impact sur l'eau depuis le clic), glissé, balayage lumineux, zoom doux, fondu.
+    L'amplitude de l'onde suit la taille de la zone : une grande fenêtre a des cercles plus larges.
+    """
+
+    def __init__(self, hote: QWidget, zone: QRect, ancien: QPixmap | None, nouveau: QPixmap, sens: int, ms: int,
+                 origine: QPoint | None = None, profil: str | None = None):
         super().__init__(hote)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setObjectName("_transition")
         self.ancien, self.nouveau, self.sens, self.p = ancien, nouveau, sens, 0.0
+        self.profil = profil or _profil
         self.setGeometry(zone)
+        w, h = zone.width(), zone.height()
+        self.diag = math.hypot(w, h)
+        self.origine = QPointF(origine) if origine is not None else QPointF(w / 2, h / 2)
+        o = self.origine
+        self.rayon_max = max(math.hypot(o.x() - x, o.y() - y) for x in (0, w) for y in (0, h))
+        if self.profil == "onde":  # un peu plus long sur une grande fenêtre, mais toujours vif
+            ms = int(ms * min(1.45, 1.0 + self.diag / 5200))
         self.raise_()
         self.show()
-        self.anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=ms)
-        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=max(1, ms))
+        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic if self.profil != "onde" else QEasingCurve.Type.OutQuart)
         self.anim.valueChanged.connect(self._pas)
         self.anim.finished.connect(self.deleteLater)
         self.anim.start()
@@ -88,21 +121,172 @@ class _Transition(QWidget):
         self.p = float(v)
         self.update()
 
+    def _accent(self, alpha: float) -> QColor:
+        c = QColor(_theme.get("accent", "#2dd4bf"))
+        c.setAlphaF(max(0.0, min(1.0, alpha)))
+        return c
+
     def paintEvent(self, _):
         p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.fillRect(self.rect(), QColor(_theme.get("fond", "#101418")))
-        d = self.GLISSE * self.sens
-        if self.ancien is not None:
-            p.setOpacity(max(0.0, 1.0 - self.p * 1.6))  # l'ancienne vue part vite
-            p.drawPixmap(QPoint(round(-d * self.p), 0), self.ancien)
+        getattr(self, "_" + self.profil, self._glisse)(p)
+        p.end()
+
+    def _ancien(self, p, opacite=1.0, dx=0.0, echelle=1.0):
+        if self.ancien is None:
+            return
+        p.save()
+        p.setOpacity(max(0.0, opacite))
+        if echelle != 1.0:
+            c = QPointF(self.width() / 2, self.height() / 2)
+            p.translate(c)
+            p.scale(echelle, echelle)
+            p.translate(-c)
+        p.drawPixmap(QPointF(dx, 0), self.ancien)
+        p.restore()
+
+    # --- profils ---------------------------------------------------------
+    def _glisse(self, p):
+        d = 26 * self.sens * _amplitude
+        self._ancien(p, 1.0 - self.p * 1.6, -d * self.p)
         p.setOpacity(self.p)
-        p.drawPixmap(QPoint(round(d * (1 - self.p)), 0), self.nouveau)
-        if 0 < self.p < 1 and _theme.get("accent"):  # fin trait d'accent qui balaie la zone
-            c = QColor(_theme["accent"])
-            c.setAlphaF(0.55 * (1 - self.p))
+        p.drawPixmap(QPointF(d * (1 - self.p), 0), self.nouveau)
+        if 0 < self.p < 1:
             p.setOpacity(1.0)
-            p.fillRect(QRectF(0, 0, self.width() * self.p, 2), c)
+            p.fillRect(QRectF(0, 0, self.width() * self.p, 2), self._accent(0.55 * (1 - self.p)))
+
+    def _fondu(self, p):
+        self._ancien(p, 1.0 - self.p)
+        p.setOpacity(self.p)
+        p.drawPixmap(0, 0, self.nouveau)
+
+    def _zoom(self, p):
+        a = 0.035 * _amplitude
+        self._ancien(p, 1.0 - self.p * 1.4, 0, 1.0 - a * self.p)
+        p.save()
+        p.setOpacity(self.p)
+        c = QPointF(self.width() / 2, self.height() / 2)
+        p.translate(c)
+        e = 1.0 + a * (1 - self.p)
+        p.scale(e, e)
+        p.translate(-c)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.restore()
+
+    def _balayage(self, p):
+        w, h = self.width(), self.height()
+        pente = h * 0.35  # bord légèrement incliné
+        x = -pente + (w + 2 * pente) * self.p
+        if self.sens < 0:  # vers la gauche : on balaie depuis la droite
+            p.translate(w, 0)
+            p.scale(-1, 1)
+        bord = QPainterPath()
+        bord.moveTo(0, 0)
+        bord.lineTo(x + pente, 0)
+        bord.lineTo(x - pente, h)
+        bord.lineTo(0, h)
+        bord.closeSubpath()
+        p.save()
+        if self.sens < 0:  # les images, elles, ne doivent pas être retournées
+            p.translate(w, 0)
+            p.scale(-1, 1)
+        self._ancien(p, 1.0 - self.p * 0.5)
+        p.restore()
+        p.save()
+        p.setClipPath(bord)
+        if self.sens < 0:
+            p.translate(w, 0)
+            p.scale(-1, 1)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.restore()
+        if 0 < self.p < 1:  # lueur d'accent qui suit le bord, côté nouvelle vue
+            larg = 22 + 30 * _amplitude
+            n = 12
+            for k in range(n):
+                dx = k * larg / n
+                a = 0.42 * (1 - k / n) ** 2 * (1 - self.p * 0.5)
+                p.setPen(QPen(self._accent(a), larg / n + 1.2))
+                p.drawLine(QPointF(x + pente - dx, 0), QPointF(x - pente - dx, h))
+
+    def _onde(self, p):
+        """La nouvelle vue se révèle dans un cercle qui part du clic ; des anneaux filent devant comme sur l'eau."""
+        o, t = self.origine, self.p
+        r = self.rayon_max * t
+        self._ancien(p, 1.0 - 0.25 * t)
+        cercle = QPainterPath()
+        cercle.addEllipse(o, r, r)
+        p.save()
+        p.setClipPath(cercle)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.restore()
+        if t >= 1:
+            return
+        amp = _amplitude * max(0.7, min(1.8, self.diag / 1500))  # amplitude liée à la taille de la fenêtre
+        # lueur douce juste à l'intérieur du front de l'onde
+        if r > 2:
+            g = QRadialGradient(o, r)
+            g.setColorAt(max(0.0, 1 - 40 * amp / r), self._accent(0.0))
+            g.setColorAt(1.0, self._accent(0.32 * (1 - t)))
+            anneau = QPainterPath()  # seulement la couronne : léger à dessiner même en plein écran
+            anneau.addEllipse(o, r, r)
+            ri = max(0.0, r - 40 * amp)
+            anneau.addEllipse(o, ri, ri)
+            p.fillPath(anneau, g)
+        # anneaux concentriques qui s'élargissent devant le front, de plus en plus fins et transparents
+        ecart = self.diag * 0.028 * amp
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(self._accent(0.85 * (1 - t) ** 1.2), max(1.5, 3.2 * amp)))  # front de l'onde
+        p.drawEllipse(o, r, r)
+        for k in range(3):
+            rk = r + ecart * (k + 0.7) * (0.4 + 0.6 * t)
+            alpha = (1 - t) ** 1.3 * (0.6 / (1 + k * 0.8))
+            p.setPen(QPen(self._accent(alpha), max(1.0, (2.6 - k * 0.6) * amp)))
+            p.drawEllipse(o, rk, rk)
+        # point d'impact : petite tache qui s'efface vite
+        if t < 0.35:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self._accent(0.35 * (1 - t / 0.35)))
+            ri = 10 * amp * (0.6 + t * 2)
+            p.drawEllipse(o, ri, ri)
+
+
+class OndeClic(QWidget):
+    """Petite onde à l'endroit du clic sur un bouton ou un onglet (dans la couleur d'accent du thème)."""
+
+    def __init__(self, cible: QWidget, pos: QPoint):
+        super().__init__(cible)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(cible.rect())
+        self.pos_ = QPointF(pos)
+        self.rmax = max(math.hypot(pos.x() - x, pos.y() - y) for x in (0, self.width()) for y in (0, self.height()))
+        self.clair = cible.objectName() == "primaire" or (isinstance(cible, QPushButton) and cible.isDefault())
+        self.t = 0.0
+        self.show()
+        self.raise_()
+        a = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=max(1, duree(int(380 * min(1.3, _amplitude)))))
+        a.setEasingCurve(QEasingCurve.Type.OutCubic)
+        a.valueChanged.connect(self._pas)
+        a.finished.connect(self.deleteLater)
+        a.start()
+
+    def _pas(self, v):
+        self.t = float(v)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bord = QPainterPath()
+        bord.addRoundedRect(QRectF(self.rect()), 8, 8)
+        p.setClipPath(bord)
+        c = QColor("#ffffff") if self.clair else QColor(_theme.get("accent", "#2dd4bf"))
+        c.setAlphaF(0.30 * (1 - self.t) * min(1.0, _amplitude))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        r = self.rmax * (0.25 + 0.75 * self.t)
+        p.drawEllipse(self.pos_, r, r)
         p.end()
 
 
@@ -114,6 +298,14 @@ def _retirer_transitions(hote: QWidget):
 
 def _image(w: QWidget, zone: QRect | None = None) -> QPixmap:
     return w.grab(zone) if zone is not None else w.grab()
+
+
+def _origine(hote: QWidget, zone: QRect) -> QPoint | None:
+    """Point de départ de l'onde : le dernier clic (ramené dans la zone), sinon le centre."""
+    if not _dernier_clic or time.monotonic() - _dernier_clic[1] > 1.5:
+        return None
+    pt = hote.mapFromGlobal(_dernier_clic[0]) - zone.topLeft()
+    return QPoint(max(0, min(zone.width(), pt.x())), max(0, min(zone.height(), pt.y())))
 
 
 def transition(hote: QWidget, changer, sens: int = 1, zone: QRect | None = None, ms: int = 260):
@@ -128,7 +320,7 @@ def transition(hote: QWidget, changer, sens: int = 1, zone: QRect | None = None,
     changer()
     QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)  # disposition à jour avant la capture
     nouveau = _image(hote, zone)
-    _Transition(hote, zone, ancien, nouveau, sens, d)
+    _Transition(hote, zone, ancien, nouveau, sens, d, _origine(hote, zone))
 
 
 def apparition(w: QWidget, ms: int = 220):
@@ -138,7 +330,7 @@ def apparition(w: QWidget, ms: int = 220):
     if d <= 0 or hote is None or not w.isVisible() or w.width() < 8:
         return
     _retirer_transitions(hote)
-    _Transition(hote, w.geometry(), None, w.grab(), 1, d)
+    _Transition(hote, w.geometry(), None, w.grab(), 1, d, _origine(hote, w.geometry()))
 
 
 def _brancher_onglets(tw: QTabWidget):
@@ -157,7 +349,8 @@ def _brancher_onglets(tw: QTabWidget):
         _retirer_transitions(tw)
         ancien = tw.widget(avant).grab()
         QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-        _Transition(tw, pile.geometry(), ancien, tw.widget(i).grab(), 1 if i > avant else -1, d)
+        _Transition(tw, pile.geometry(), ancien, tw.widget(i).grab(), 1 if i > avant else -1, d,
+                    _origine(tw, pile.geometry()))
 
     tw.currentChanged.connect(change)
 
@@ -260,7 +453,16 @@ class AnimateurSurvol(QObject):
         self.anims: dict[int, QVariantAnimation] = {}
 
     def eventFilter(self, obj, ev):
+        global _dernier_clic
         t = ev.type()
+        if t == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget):
+            try:
+                _dernier_clic = (ev.globalPosition().toPoint(), time.monotonic())
+            except AttributeError:
+                pass
+            if _ondes_clic and actives() and isinstance(obj, (QPushButton, QToolButton, QTabBar)) \
+                    and obj.isEnabled() and obj.objectName() not in self.EXCLUS:
+                OndeClic(obj, ev.position().toPoint())
         if t in (QEvent.Type.Enter, QEvent.Type.Leave) and isinstance(obj, (QPushButton, QToolButton)):
             if obj.objectName() not in self.EXCLUS and not (obj.isCheckable() and obj.isChecked()) \
                     and obj.isEnabled() and (not obj.styleSheet() or obj.property("_survol")):
