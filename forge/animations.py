@@ -13,11 +13,15 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGraphicsOpacityEffect, QL
                                QStackedWidget, QStyle, QTabBar, QTabWidget, QToolButton, QWidget)
 
 NIVEAUX = {"completes": ("Complètes", 1.0), "reduites": ("Réduites", 0.5), "aucune": ("Désactivées", 0.0)}
-PROFILS = {"onde": "Onde (impact sur l'eau)", "glisse": "Glissé", "balayage": "Balayage lumineux",
-           "zoom": "Zoom doux", "fondu": "Fondu"}
+PROFILS = {"theme": "Selon le thème (minerais)", "onde": "Onde (impact sur l'eau)",
+           "facettes": "Facettes (émeraude)", "eclat": "Éclat prismatique (diamant)", "braise": "Braises (rubis)",
+           "geode": "Géode (améthyste)", "paillettes": "Paillettes (or)", "reflet": "Reflet (obsidienne)",
+           "glisse": "Glissé",
+           "balayage": "Balayage lumineux", "zoom": "Zoom doux", "fondu": "Fondu"}
 AMPLITUDES = {"discrete": ("Discrète", 0.6), "normale": ("Normale", 1.0), "forte": ("Forte", 1.5)}
 _facteur = 1.0
-_profil = "onde"
+_profil = "theme"
+_ambiance = ("onde", "onde")  # (transition, effet au clic) du thème actif
 _amplitude = 1.0
 _ondes_clic = True
 _dernier_clic: tuple[QPoint, float] | None = None  # position globale et heure du dernier clic
@@ -40,11 +44,44 @@ def configurer(profil: str | None = None, amplitude: str | None = None, ondes_cl
     """Profil de transition, amplitude des effets, onde au clic sur les boutons."""
     global _profil, _amplitude, _ondes_clic
     if profil is not None:
-        _profil = profil if profil in PROFILS else "onde"
+        _profil = profil if profil in PROFILS else "theme"
     if amplitude is not None:
         _amplitude = AMPLITUDES.get(amplitude, AMPLITUDES["normale"])[1]
     if ondes_clic is not None:
         _ondes_clic = bool(ondes_clic)
+
+
+def definir_ambiance(nom_theme: str):
+    """Ambiance du thème (minerais) : sa transition et son effet au clic."""
+    global _ambiance
+    from .theme import AMBIANCES, mineral
+    _ambiance = AMBIANCES.get(mineral(nom_theme), ("onde", "onde"))
+
+
+def profil_effectif() -> str:
+    return _ambiance[0] if _profil == "theme" else _profil
+
+
+def style_clic() -> str:
+    return _ambiance[1] if _profil == "theme" else "onde"
+
+
+def _etoile(p: QPainter, c: QPointF, r: float, couleur: QColor):
+    """Petite étoile à 4 branches (éclat de pierre)."""
+    chemin = QPainterPath()
+    f = r * 0.22
+    chemin.moveTo(c.x(), c.y() - r)
+    chemin.quadTo(c.x() + f, c.y() - f, c.x() + r, c.y())
+    chemin.quadTo(c.x() + f, c.y() + f, c.x(), c.y() + r)
+    chemin.quadTo(c.x() - f, c.y() + f, c.x() - r, c.y())
+    chemin.quadTo(c.x() - f, c.y() - f, c.x(), c.y() - r)
+    p.fillPath(chemin, couleur)
+
+
+def _hasard(i: int, graine: int = 0) -> float:
+    """Pseudo-hasard stable (0..1) : les mêmes éclats à chaque image de l'animation."""
+    x = math.sin(i * 12.9898 + graine * 78.233) * 43758.5453
+    return x - math.floor(x)
 
 
 def definir_theme(theme: dict):
@@ -100,15 +137,16 @@ class _Transition(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setObjectName("_transition")
         self.ancien, self.nouveau, self.sens, self.p = ancien, nouveau, sens, 0.0
-        self.profil = profil or _profil
+        self.profil = profil or profil_effectif()
         self.setGeometry(zone)
         w, h = zone.width(), zone.height()
         self.diag = math.hypot(w, h)
         self.origine = QPointF(origine) if origine is not None else QPointF(w / 2, h / 2)
         o = self.origine
         self.rayon_max = max(math.hypot(o.x() - x, o.y() - y) for x in (0, w) for y in (0, h))
-        if self.profil == "onde":  # un peu plus long sur une grande fenêtre, mais toujours vif
-            ms = int(ms * min(1.45, 1.0 + self.diag / 5200))
+        if self.profil in ("onde", "braise", "facettes", "geode", "paillettes", "eclat"):
+            ms = int(ms * min(1.45, 1.0 + self.diag / 5200))  # un peu plus long sur grand écran, toujours vif
+            ms = int(ms * {"facettes": 1.25, "geode": 1.3, "paillettes": 1.25, "eclat": 1.15}.get(self.profil, 1.0))
         self.raise_()
         self.show()
         self.anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=max(1, ms))
@@ -252,6 +290,223 @@ class _Transition(QWidget):
             p.drawEllipse(o, ri, ri)
 
 
+_Transition_base = _Transition
+
+
+class _Transition(_Transition_base):
+    """Profils « minerais » : facettes, éclat, braises, géode, paillettes."""
+
+    def _cellule(self, p, x, y, c, q):
+        """Une facette de la nouvelle vue, qui grandit et s'éclaire (q de 0 à 1)."""
+        e = 0.55 + 0.45 * q
+        cx, cy = x + c / 2, y + c / 2
+        cible = QRectF(cx - c * e / 2, cy - c * e / 2, c * e, c * e)
+        p.setOpacity(min(1.0, q * 1.4))
+        p.drawPixmap(cible, self.nouveau, QRectF(x, y, c, c))
+        if q < 1:
+            p.setOpacity(1.0)
+            p.setPen(QPen(self._accent(0.55 * (1 - q)), 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(cible.adjusted(0.5, 0.5, -0.5, -0.5))
+
+    def _facettes(self, p):
+        """Émeraude : la vue apparaît en facettes taillées, depuis le clic."""
+        t, o = self.p, self.origine
+        c = max(30.0, self.diag / (16 * max(0.6, _amplitude)))
+        self._ancien(p, 1.0 - 0.35 * t)
+        colonnes, lignes = int(self.width() / c) + 1, int(self.height() / c) + 1
+        for i in range(colonnes):
+            for j in range(lignes):
+                x, y = i * c, j * c
+                d = math.hypot(x + c / 2 - o.x(), y + c / 2 - o.y()) / max(1.0, self.rayon_max)
+                q = max(0.0, min(1.0, (t - d * 0.55) / 0.45))
+                if q >= 1:
+                    p.setOpacity(1.0)
+                    p.drawPixmap(QRectF(x, y, c, c), self.nouveau, QRectF(x, y, c, c))
+                elif q > 0:
+                    self._cellule(p, x, y, c, q)
+        p.setOpacity(1.0)
+
+    def _eclat(self, p):
+        """Diamant : un front de lumière prismatique traverse la vue, avec des éclats."""
+        w, h, t = self.width(), self.height(), self.p
+        pente = h * 0.3
+        x = -pente + (w + 2 * pente) * t
+        self._ancien(p, 1.0 - t * 0.5)
+        bord = QPainterPath()
+        bord.moveTo(0, 0)
+        bord.lineTo(x + pente, 0)
+        bord.lineTo(x - pente, h)
+        bord.lineTo(0, h)
+        bord.closeSubpath()
+        p.save()
+        p.setClipPath(bord)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.restore()
+        if not 0 < t < 1:
+            return
+        larg = 26 + 30 * _amplitude
+        n = 14
+        for k in range(n):  # dispersion de la lumière : arc-en-ciel discret
+            c = QColor.fromHsvF((k / n) * 0.83, 0.55, 1.0)
+            c.setAlphaF(0.32 * math.sin(math.pi * k / n) * (1 - t * 0.4))
+            dx = k * larg / n
+            p.setPen(QPen(c, larg / n + 1.2))
+            p.drawLine(QPointF(x + pente - dx, 0), QPointF(x - pente - dx, h))
+        for i in range(int(16 * _amplitude) + 4):  # éclats le long du front
+            y = _hasard(i, 1) * h
+            bx = x + pente - 2 * pente * (y / max(1, h)) - _hasard(i, 2) * larg
+            vie = 0.5 + 0.5 * math.sin((t * 9 + _hasard(i, 3) * 6.28))
+            taille = (4 + 7 * _hasard(i, 4)) * _amplitude
+            halo = QColor.fromHsvF(_hasard(i, 9) * 0.83, 0.6, 1.0 if _theme.get("sombre", True) else 0.85)
+            halo.setAlphaF(0.75 * vie * (1 - t * 0.5))
+            _etoile(p, QPointF(bx, y), taille, halo)
+            blanc = QColor("#ffffff")
+            blanc.setAlphaF(0.95 * vie * (1 - t * 0.5))
+            _etoile(p, QPointF(bx, y), taille * 0.5, blanc)
+
+    def _braise(self, p):
+        """Rubis : la vue s'embrase depuis le clic, quelques braises s'envolent."""
+        o, t = self.origine, self.p
+        r = self.rayon_max * t
+        self._ancien(p, 1.0 - 0.3 * t)
+        cercle = QPainterPath()
+        cercle.addEllipse(o, r, r)
+        p.save()
+        p.setClipPath(cercle)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.restore()
+        if t >= 1:
+            return
+        amp = _amplitude * max(0.7, min(1.6, self.diag / 1500))
+        if r > 2:
+            g = QRadialGradient(o, r + 30 * amp)
+            g.setColorAt(max(0.0, 1 - 70 * amp / (r + 30 * amp)), self._accent(0.0))
+            g.setColorAt(r / (r + 30 * amp), self._accent(0.45 * (1 - t)))
+            g.setColorAt(1.0, self._accent(0.0))
+            anneau = QPainterPath()
+            anneau.addEllipse(o, r + 30 * amp, r + 30 * amp)
+            anneau.addEllipse(o, max(0.0, r - 70 * amp), max(0.0, r - 70 * amp))
+            p.fillPath(anneau, g)
+        for i in range(int(22 * _amplitude) + 6):
+            a = _hasard(i, 5) * 6.283
+            depart = _hasard(i, 6) * 0.5
+            q = (t - depart) / 0.5
+            if not 0 < q < 1:
+                continue
+            d = r * (0.85 + 0.15 * _hasard(i, 7))
+            pt = QPointF(o.x() + math.cos(a) * d, o.y() + math.sin(a) * d - q * 60 * amp)
+            c = QColor("#ffb36b" if i % 3 else "#ff6b5b")
+            c.setAlphaF(0.9 * (1 - q))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(pt, 1.6 * amp + 1.2, 1.6 * amp + 1.2)
+
+    def _geode(self, p):
+        """Améthyste : des cristaux poussent depuis les bords et dévoilent la vue."""
+        w, h, t = self.width(), self.height(), self.p
+        self._ancien(p, 1.0 - 0.3 * t)
+        cristaux = QPainterPath()
+        n = 6
+        lignes = []
+        for bord in range(4):
+            longueur = w if bord in (0, 2) else h
+            profond = h if bord in (0, 2) else w
+            for i in range(n):
+                base = (i + 0.5) / n * longueur
+                large = longueur / n * (1.1 + 0.6 * _hasard(i, bord))
+                depart = _hasard(i, bord + 10) * 0.25
+                q = max(0.0, min(1.0, (t - depart) / 0.55))
+                q = 1 - (1 - q) ** 2
+                haut = q * profond * (0.5 + 0.3 * _hasard(i, bord + 20))
+                pointe = base + (large * 0.3) * (_hasard(i, bord + 30) - 0.5)
+                pts = [(base - large / 2, 0), (pointe, haut), (base + large / 2, 0)]
+                conv = {0: lambda a, b: QPointF(a, b), 2: lambda a, b: QPointF(a, h - b),
+                        1: lambda a, b: QPointF(w - b, a), 3: lambda a, b: QPointF(b, a)}[bord]
+                qp = [conv(*pt) for pt in pts]
+                cristaux.moveTo(qp[0])
+                cristaux.lineTo(qp[1])
+                cristaux.lineTo(qp[2])
+                cristaux.closeSubpath()
+                lignes.append(qp)
+        p.save()
+        p.setClipPath(cristaux)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.restore()
+        for a, b, c in lignes:  # facettes : une moitié éclairée, l'autre dans l'ombre
+            for (u, v), alpha in (((a, b), 0.16), ((b, c), 0.05)):
+                f = QPainterPath(u)
+                f.lineTo(v)
+                f.lineTo(QPointF((a.x() + c.x()) / 2, (a.y() + c.y()) / 2))
+                f.closeSubpath()
+                p.fillPath(f, self._accent(alpha * (1 - t)))
+        fin = max(0.0, min(1.0, (t - 0.55) / 0.45))  # la fin se fond en douceur
+        if fin > 0:
+            p.setOpacity(fin * fin * (3 - 2 * fin))
+            p.drawPixmap(0, 0, self.nouveau)
+            p.setOpacity(1.0)
+        if t < 1:
+            p.setPen(QPen(self._accent(0.45 * (1 - t)), 1.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for a, b, c in lignes:
+                p.drawLine(a, b)
+                p.drawLine(b, c)
+
+    def _paillettes(self, p):
+        """Or : la vue apparaît par paillettes qui scintillent."""
+        w, h, t = self.width(), self.height(), self.p
+        c = max(18.0, self.diag / (55 * max(0.6, _amplitude)))
+        self._ancien(p, 1.0 - 0.3 * t)
+        colonnes, lignes = int(w / c) + 1, int(h / c) + 1
+        region = QPainterPath()
+        brillent = []
+        for i in range(colonnes):
+            for j in range(lignes):
+                seuil = _hasard(i * 131 + j, 8) * 0.8
+                if t >= seuil:
+                    region.addRect(i * c, j * c, c, c)
+                    if t - seuil < 0.1 and _hasard(i * 7 + j, 11) < 0.28:  # une paillette sur quatre scintille
+                        brillent.append((i * c + c / 2, j * c + c / 2, (t - seuil) / 0.1))
+        p.save()
+        p.setClipPath(region)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.restore()
+        or_ = QColor(_theme.get("accent", "#f5c542"))
+        for x, y, q in brillent:
+            c1 = QColor(or_)
+            c1.setAlphaF(0.3 * (1 - q))
+            p.fillRect(QRectF(x - c / 2, y - c / 2, c, c), c1)
+            blanc = QColor("#fff6d8")
+            blanc.setAlphaF(0.85 * math.sin(math.pi * q))
+            _etoile(p, QPointF(x, y), c * 0.6, blanc)
+
+
+    def _reflet(self, p):
+        """Obsidienne : fondu sur verre noir, un reflet irisé glisse à la surface."""
+        w, h, t = self.width(), self.height(), self.p
+        self._ancien(p, 1.0 - t)
+        p.setOpacity(t)
+        p.drawPixmap(0, 0, self.nouveau)
+        p.setOpacity(1.0)
+        if not 0 < t < 1:
+            return
+        x = -w * 0.4 + w * 1.8 * t
+        larg = w * 0.22 * max(0.6, _amplitude)
+        g = QLinearGradient(QPointF(x - larg, 0), QPointF(x + larg, h * 0.35))
+        clair = QColor("#ffffff")
+        for pos, a in ((0.0, 0.0), (0.45, 0.10), (0.5, 0.20), (0.55, 0.10), (1.0, 0.0)):
+            c = QColor(clair)
+            c.setAlphaF(a * math.sin(math.pi * t) * (1.0 if _theme.get("sombre", True) else 0.6))
+            g.setColorAt(pos, c)
+        p.fillRect(self.rect(), g)
+        for k in range(5):  # liseré irisé sur le bord du reflet
+            c = QColor.fromHsvF(0.55 + k * 0.08, 0.5, 1.0)
+            c.setAlphaF(0.22 * math.sin(math.pi * t))
+            p.setPen(QPen(c, 1.5))
+            dx = x + larg * 0.1 + k * 2.2
+            p.drawLine(QPointF(dx - h * 0.35, h), QPointF(dx + h * 0.35, 0))
+
+
 class OndeClic(QWidget):
     """Petite onde à l'endroit du clic sur un bouton ou un onglet (dans la couleur d'accent du thème)."""
 
@@ -262,6 +517,7 @@ class OndeClic(QWidget):
         self.pos_ = QPointF(pos)
         self.rmax = max(math.hypot(pos.x() - x, pos.y() - y) for x in (0, self.width()) for y in (0, self.height()))
         self.clair = cible.objectName() == "primaire" or (isinstance(cible, QPushButton) and cible.isDefault())
+        self.style = style_clic()
         self.t = 0.0
         self.show()
         self.raise_()
@@ -282,11 +538,19 @@ class OndeClic(QWidget):
         bord.addRoundedRect(QRectF(self.rect()), 8, 8)
         p.setClipPath(bord)
         c = QColor("#ffffff") if self.clair else QColor(_theme.get("accent", "#2dd4bf"))
-        c.setAlphaF(0.30 * (1 - self.t) * min(1.0, _amplitude))
+        c.setAlphaF(0.30 * (1 - self.t) * min(1.0, _amplitude) * (0.6 if self.style == "etincelles" else 1))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(c)
         r = self.rmax * (0.25 + 0.75 * self.t)
         p.drawEllipse(self.pos_, r, r)
+        if self.style == "etincelles":  # quelques éclats qui jaillissent du clic
+            for i in range(6):
+                a = i / 6 * 6.283 + 0.4
+                d = 6 + 22 * self.t * min(1.3, _amplitude)
+                e = QColor("#ffffff")
+                e.setAlphaF(0.95 * (1 - self.t))
+                _etoile(p, QPointF(self.pos_.x() + math.cos(a) * d, self.pos_.y() + math.sin(a) * d),
+                        3.5 * (1 - 0.5 * self.t) + 1, e)
         p.end()
 
 

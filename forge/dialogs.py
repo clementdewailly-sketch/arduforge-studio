@@ -301,7 +301,7 @@ class DialogueApparence(QDialog):
         f.addRow("", self.ligatures)
         f.addRow("Police de l'interface :", self.police_ui)
         f.addRow("Animations :", self.anim)
-        self.anim_init = (reglages.value("transition", "onde"), reglages.value("amplitude", "normale"),
+        self.anim_init = (reglages.value("transition", "theme"), reglages.value("amplitude", "normale"),
                           str(reglages.value("ondes_clic", True)).lower() != "false")
         self.profil = QComboBox()
         for cle, nom in animations.PROFILS.items():

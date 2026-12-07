@@ -1,3 +1,12 @@
+## Nouveautés de la 1.9.0
+
+- **Thèmes minerais**, chacun en version **sombre et claire** : Cuivre, Émeraude, Diamant, Rubis, Saphir,
+  Améthyste, Or et Obsidienne.
+- **Chaque minerai a son ambiance** (profil de transition « Selon le thème », par défaut) :
+  facettes taillées pour l'Émeraude, éclat prismatique et étincelles au clic pour le Diamant, braises pour le
+  Rubis, onde profonde pour le Saphir, cristaux de géode pour l'Améthyste, paillettes scintillantes pour l'Or,
+  reflet sur verre noir pour l'Obsidienne. Chaque effet reste aussi disponible seul.
+
 ## Nouveautés de la 1.8.0
 
 - **Polices d'écriture** (Affichage > Apparence > Éditeur), embarquées dans l'appli (licence libre OFL), donc
