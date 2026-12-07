@@ -1,11 +1,11 @@
 """Cuivre Studio — point d'entrée."""
 import sys
 
-from PySide6.QtCore import QLibraryInfo, QLocale, QTimer, QTranslator
+from PySide6.QtCore import QSettings, QLibraryInfo, QLocale, QTimer, QTranslator
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from forge import NOM, animations
+from forge import NOM, animations, polices
 from forge.main_window import FenetrePrincipale
 from forge.mise_a_jour import dossier_ressources
 
@@ -39,6 +39,10 @@ def main():
     if traduction.load(QLocale("fr_FR"), "qtbase", "_", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(traduction)
     animations.installer(app)  # survols animés, infobulles plus réactives, fondus
+    polices.charger()  # polices libres embarquées (code et interface)
+    reglages = QSettings("ArduForge", "ArduForge")
+    polices.LIGATURES = str(reglages.value("ligatures", True)).lower() != "false"
+    polices.appliquer_interface(app, reglages.value("police_interface", ""))
     app.setWindowIcon(QIcon(str(dossier_ressources() / "cuivre.ico")))
     if "--auto-test" in sys.argv:
         auto_test(app)

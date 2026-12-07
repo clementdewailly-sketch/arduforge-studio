@@ -251,9 +251,41 @@ class DialogueApparence(QDialog):
             grille.addLayout(bloc, 1)
         self.designs.buttonToggled.connect(lambda *_: self._apercu())
 
-        self.police = QFontComboBox(fontFilters=QFontComboBox.FontFilter.MonospacedFonts)
-        self.police.setCurrentFont(QFont(self.initial[2]) if self.initial[2]
-                                   else QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        from . import polices
+        # polices du code : choix soignés (embarquées) + toutes celles du PC si on le souhaite
+        self.police = QComboBox()
+        for famille, libelle in polices.POLICES_CODE:
+            if polices.disponible(famille):
+                self.police.addItem(libelle, famille)
+                self.police.setItemData(self.police.count() - 1, QFont(polices.code(famille), 11),
+                                        Qt.ItemDataRole.FontRole)
+        self.police.addItem("Autre police installée sur le PC…", "__autre__")
+        self.police_autre = QFontComboBox(fontFilters=QFontComboBox.FontFilter.MonospacedFonts)
+        i = self.police.findData(self.initial[2] or "")
+        if i < 0:
+            i = self.police.findData("__autre__")
+            self.police_autre.setCurrentFont(QFont(self.initial[2]))
+        self.police.setCurrentIndex(i)
+        self.police_autre.setVisible(self.police.currentData() == "__autre__")
+        self.police.currentIndexChanged.connect(
+            lambda: (self.police_autre.setVisible(self.police.currentData() == "__autre__"), self._apercu()))
+        self.police_autre.currentFontChanged.connect(lambda *_: self._apercu())
+        # police de l'interface et ligatures (appliquées en direct, annulées avec « Annuler »)
+        self.interface_init = reglages.value("police_interface", "")
+        self.ligatures_init = polices.LIGATURES
+        self.police_ui = QComboBox()
+        for famille, libelle in polices.POLICES_INTERFACE:
+            if polices.disponible(famille):
+                self.police_ui.addItem(libelle, famille)
+                self.police_ui.setItemData(self.police_ui.count() - 1, QFont(famille or self.font().family(), 10),
+                                           Qt.ItemDataRole.FontRole)
+        self.police_ui.setCurrentIndex(max(0, self.police_ui.findData(self.interface_init)))
+        self.police_ui.currentIndexChanged.connect(
+            lambda: polices.appliquer_interface(QApplication.instance(), self.police_ui.currentData()))
+        self.ligatures = QCheckBox("Ligatures du code (!= devient ≠, -> devient →)", checked=polices.LIGATURES)
+        self.ligatures.setToolTip("Seulement avec Cascadia Code, JetBrains Mono et Fira Code ; le texte enregistré "
+                                  "ne change pas.")
+        self.ligatures.toggled.connect(lambda v: (setattr(polices, "LIGATURES", v), self._apercu()))
         self.taille = QSpinBox(minimum=7, maximum=32, value=self.initial[1], suffix=" pt")
         self.anim = QComboBox()
         for cle, (nom, _) in animations.NIVEAUX.items():
@@ -264,7 +296,10 @@ class DialogueApparence(QDialog):
             lambda: animations.definir(self.anim.currentData(), themes.get(self._cle())))
         f = QFormLayout()
         f.addRow("Police du code :", self.police)
-        f.addRow("Taille :", self.taille)
+        f.addRow("", self.police_autre)
+        f.addRow("Taille du code :", self.taille)
+        f.addRow("", self.ligatures)
+        f.addRow("Police de l'interface :", self.police_ui)
         f.addRow("Animations :", self.anim)
         self.anim_init = (reglages.value("transition", "onde"), reglages.value("amplitude", "normale"),
                           str(reglages.value("ondes_clic", True)).lower() != "false")
@@ -320,7 +355,6 @@ class DialogueApparence(QDialog):
         racine.addWidget(_boutons(self, self._valider))
 
         self.liste.currentItemChanged.connect(lambda *_: self._apercu())
-        self.police.currentFontChanged.connect(lambda *_: self._apercu())
         self.taille.valueChanged.connect(lambda *_: self._apercu())
         self._maj_boutons()
 
@@ -343,8 +377,12 @@ class DialogueApparence(QDialog):
 
     def _valeurs(self, cle=None):
         b = self.designs.checkedButton()
-        return (cle or self._cle(), self.taille.value(), self.police.currentFont().family(),
+        return (cle or self._cle(), self.taille.value(), self._famille_code(),
                 b.property("cle") if b else self.initial[3])
+
+    def _famille_code(self) -> str:
+        d = self.police.currentData()
+        return self.police_autre.currentFont().family() if d == "__autre__" else (d or "")
 
     def _maj_boutons(self):
         self.b_suppr.setEnabled(self._cle().startswith("perso_"))
@@ -450,9 +488,10 @@ class DialogueApparence(QDialog):
         t = themes.get(self._cle())
         self.apercu_code.setStyleSheet(f"QPlainTextEdit {{ background:{t['editeur']}; color:{t['texte']};"
                                        f" border:1px solid {t['bordure']}; border-radius:6px; padding:6px; }}")
-        f = QFont(self.police.currentFont().family())
+        from . import polices
+        f = QFont(polices.code(self._famille_code()))
         f.setPointSize(self.taille.value())
-        self.apercu_code.setFont(f)
+        self.apercu_code.setFont(polices.regler(f))
         self.coloration_apercu.appliquer_theme(t)
         self.coloration_apercu.rehighlight()
 
@@ -467,6 +506,8 @@ class DialogueApparence(QDialog):
     def _valider(self):
         self.r.setValue("presets", json.dumps(self._choix_presets()))
         self.r.setValue("animations", self.anim.currentData())
+        self.r.setValue("police_interface", self.police_ui.currentData())
+        self.r.setValue("ligatures", self.ligatures.isChecked())
         self.r.setValue("transition", self.profil.currentData())
         self.r.setValue("amplitude", self.amplitude.currentData())
         self.r.setValue("ondes_clic", self.ondes.isChecked())
@@ -479,6 +520,9 @@ class DialogueApparence(QDialog):
         editor.PAIRES_AUTO = self.paires_initial
         animations.definir(self.anim_initial, themes.get(self.initial[0]))
         animations.configurer(*self.anim_init)
+        from . import polices
+        polices.LIGATURES = self.ligatures_init
+        polices.appliquer_interface(QApplication.instance(), self.interface_init)
         self.appliquer_fn(*self.initial)
         super().reject()
 
@@ -926,7 +970,9 @@ class DialogueAPropos(QDialog):
             f"jour (<a href='{page_versions}'>page des versions</a>) et, seulement si tu l'utilises, l'API "
             "Anthropic pour l'assistant Claude.<br><br>"
             "<b>Composants tiers</b> — Qt / PySide6 (LGPL v3), Python (licence PSF), anthropic (MIT), keyring (MIT), "
-            "qrcode (BSD). arduino-cli (GPL v3) est installé séparément et piloté tel quel.<br><br>"
+            "qrcode (BSD), pycrdt (MIT), cryptography (Apache 2.0 / BSD) ; polices Cascadia Code, JetBrains Mono, "
+            "Fira Code, IBM Plex, Inter (SIL OFL 1.1, textes dans le dossier polices). arduino-cli (GPL v3) est "
+            "installé séparément et piloté tel quel.<br><br>"
             "<span style='font-size:11px'>Arduino® est une marque déposée d'Arduino SA. Cuivre Studio est un "
             "logiciel indépendant, ni affilié à Arduino, ni approuvé par Arduino.</span>",
             wordWrap=True, openExternalLinks=True, textFormat=Qt.TextFormat.RichText)

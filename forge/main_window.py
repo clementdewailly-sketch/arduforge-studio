@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget,
                                QPushButton, QToolBar, QVBoxLayout, QWidget)
 
 from . import NOM, __version__, animations, theme
-from . import dialogs, session
+from . import dialogs, polices, session
 from . import session_ui as SessionUI
 from .session import LiaisonEditeur
 from .session_ui import PanneauSession
@@ -73,6 +73,12 @@ class FenetrePrincipale(QMainWindow):
         self.resize(1300, 820)
         self.r = QSettings("ArduForge", "ArduForge")  # nom interne conservé : réglages des utilisateurs existants
         self._premier_lancement = not self.r.contains("theme") and not self.r.contains("version_vue")
+        if not self.r.value("migration_polices"):
+            # avant 1.8, ouvrir « Apparence » enregistrait la police à chasse fixe du système (Courier New)
+            # au lieu de Consolas : on revient au choix par défaut une fois
+            if self.r.value("police_famille", "") in ("Courier New", "Courier", "Monospace", "DejaVu Sans Mono"):
+                self.r.setValue("police_famille", "")
+            self.r.setValue("migration_polices", True)
         if not self.r.value("racine"):
             self.r.setValue("racine", str(Path.home() / "Documents" / NOM))
         Path(self.racine).mkdir(parents=True, exist_ok=True)
@@ -381,8 +387,8 @@ class FenetrePrincipale(QMainWindow):
             self.onglets.setTabIcon(i, icone_badge(ed.chemin.suffix, t))
         self.explorateur.definir_theme(t)
         self.accueil.definir_theme(t)
-        self.assistant.definir_theme(t, famille)
-        self.raccourcis.definir_theme(t, famille)
+        self.assistant.definir_theme(t, polices.code(famille))
+        self.raccourcis.definir_theme(t, polices.code(famille))
         self.partage.definir_theme(t)
         if design and design != self.explorateur.design:
             self.r.setValue("explorateur", design)

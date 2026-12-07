@@ -1,3 +1,13 @@
+## Nouveautés de la 1.8.0
+
+- **Polices d'écriture** (Affichage > Apparence > Éditeur), embarquées dans l'appli (licence libre OFL), donc
+  identiques sur tous les PC :
+  - code : Cascadia Code, JetBrains Mono, Fira Code, IBM Plex Mono, Consolas, ou toute autre police du PC ;
+  - interface : Inter, IBM Plex Sans, Segoe UI Variable (Windows 11) ou la police de Windows ;
+  - **ligatures** du code (≠, →, ≥…) activables ; le texte enregistré ne change pas.
+- Correction : ouvrir « Apparence » pouvait remplacer la police du code par Courier New. Elle revient
+  automatiquement à Consolas.
+
 ## Nouveautés de la 1.7.0
 
 - **App iPhone hors ligne** : tes projets et modules restent lisibles sur l'iPhone **même PC éteint**, jusqu'à

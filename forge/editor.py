@@ -8,6 +8,7 @@ from PySide6.QtGui import (QColor, QKeySequence, QTextDocument, QFont, QFontData
                            QTextCharFormat, QTextCursor, QTextFormat)
 from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
 
+from . import polices
 from .animations import fondu_entree
 
 from . import theme as themes
@@ -177,12 +178,9 @@ class EditeurCode(QPlainTextEdit):
         self.theme = themes.get(theme)
         self.zone = _ZoneNumeros(self)
         police = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        if not famille and "Consolas" in QFontDatabase.families():
-            famille = "Consolas"  # police de code de Windows (celle de VS Code)
-        if famille:
-            police.setFamily(famille)
+        police.setFamily(polices.code(famille))  # vide = Consolas (celle de VS Code)
         police.setPointSize(taille)
-        self.setFont(police)
+        self.setFont(polices.regler(police))
         self.document().setDocumentMargin(8)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 2)
@@ -254,10 +252,9 @@ class EditeurCode(QPlainTextEdit):
 
     def changer_police(self, taille, famille=""):
         f = self.font()
-        if famille:
-            f.setFamily(famille)
+        f.setFamily(polices.code(famille))
         f.setPointSize(taille)
-        self.setFont(f)
+        self.setFont(polices.regler(f))
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 2)
         self._maj_marge()
 
