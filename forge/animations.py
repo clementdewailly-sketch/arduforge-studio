@@ -553,6 +553,39 @@ class StyleReactif(QProxyStyle):
             return 1500
         return super().styleHint(hint, option, widget, retour)
 
+    # icônes des boîtes de message (question, info, attention, erreur) dessinées aux couleurs du thème
+    _ICONES = {QStyle.StandardPixmap.SP_MessageBoxQuestion: ("?", "accent"),
+               QStyle.StandardPixmap.SP_MessageBoxInformation: ("i", "info"),
+               QStyle.StandardPixmap.SP_MessageBoxWarning: ("!", "#f59e0b"),
+               QStyle.StandardPixmap.SP_MessageBoxCritical: ("×", "erreur")}
+
+    def standardIcon(self, sp, option=None, widget=None):
+        if sp in self._ICONES:
+            from PySide6.QtGui import QFont, QIcon
+            lettre, cle = self._ICONES[sp]
+            couleur = QColor(_theme.get(cle, cle) if not cle.startswith("#") else cle)
+            icone = QIcon()
+            for t in (32, 48, 64, 96):
+                pm = QPixmap(t, t)
+                pm.fill(Qt.GlobalColor.transparent)
+                p = QPainter(pm)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                fond = QColor(couleur)
+                fond.setAlphaF(0.18)
+                p.setPen(QPen(couleur, max(1.5, t / 22)))
+                p.setBrush(fond)
+                p.drawEllipse(QRectF(t * 0.06, t * 0.06, t * 0.88, t * 0.88))
+                f = QFont()
+                f.setPixelSize(int(t * 0.52))
+                f.setBold(True)
+                p.setFont(f)
+                p.setPen(couleur)
+                p.drawText(QRectF(0, 0, t, t), Qt.AlignmentFlag.AlignCenter, lettre)
+                p.end()
+                icone.addPixmap(pm)
+            return icone
+        return super().standardIcon(sp, option, widget)
+
 
 # --------------------------------------------------------------------------
 # Survol animé des lignes de listes dessinées à la main (délégués)

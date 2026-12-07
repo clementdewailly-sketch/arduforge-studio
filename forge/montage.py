@@ -247,7 +247,7 @@ LiquidCrystal_I2C lcd(0x27, 16, 2);  // try 0x3F if nothing shows
 void setup() {
   lcd.init();
   lcd.backlight();
-  lcd.print("ArduForge");
+  lcd.print("Cuivre Studio");
 }
 
 void loop() {

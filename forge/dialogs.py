@@ -3,13 +3,15 @@ import html as html_mod
 import json
 from pathlib import Path
 
+import re
+
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QDialog, QDialogButtonBox,
                                QFileDialog, QFontComboBox, QFormLayout, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
-                               QSpinBox, QTabWidget, QVBoxLayout, QWidget, QComboBox)
+                               QSpinBox, QTabWidget, QTextBrowser, QVBoxLayout, QWidget, QComboBox)
 
 from .cli import URL_ESP32, URL_ESP8266
 from . import animations
@@ -111,6 +113,23 @@ class DialogueParametres(QDialog):
         f.addRow(QLabel("<small>Pour l'assistant Claude. Créée sur console.anthropic.com ; stockée dans le "
                         "Gestionnaire d'identifiants de Windows, jamais en clair.</small>", wordWrap=True))
         f.addRow(_boutons(self, self._ok))
+        # option personnelle cachée (développeur) : pas proposée aux autres utilisateurs
+        QShortcut(QKeySequence("Ctrl+Alt+Shift+C"), self, activated=self._mode_perso)
+
+    def _mode_perso(self):
+        from .assistant import claude_code_autorise
+        actif = claude_code_autorise(self.r)
+        rep = QMessageBox.question(
+            self, "Mode personnel",
+            ("Désactiver" if actif else "Activer") + " le mode personnel « Mon compte Claude (Claude Code) » "
+            "sur ce PC ?\n\nRéservé à ton usage personnel avec ton propre abonnement : Anthropic n'autorise pas "
+            "une appli distribuée à proposer ce mode aux autres utilisateurs.")
+        if rep != QMessageBox.StandardButton.Yes:
+            return
+        self.r.setValue("perso/claude_code", not actif)
+        assistant = getattr(self.parent(), "assistant", None)
+        if assistant is not None:
+            assistant.definir_mode_perso(not actif)
 
     def _ok(self):
         self.r.setValue("cli", self.cli.text().strip())
@@ -621,7 +640,7 @@ def qr_pixmap(texte: str, taille=220, fond="#ffffff", encre="#000000") -> QPixma
 
 
 class DialogueIphone(QDialog):
-    """Installer l'app ArduForge sur l'écran d'accueil de l'iPhone."""
+    """Installer l'app Cuivre Studio sur l'écran d'accueil de l'iPhone."""
 
     def __init__(self, partage, reglages, activer_fn, parent=None):
         super().__init__(parent)
@@ -631,7 +650,7 @@ class DialogueIphone(QDialog):
         self.etat = QLabel()
         self.b_activer = QPushButton()
         self.b_activer.clicked.connect(self._basculer)
-        self.auto = QCheckBox("Démarrer automatiquement avec ArduForge Studio",
+        self.auto = QCheckBox("Démarrer automatiquement avec Cuivre Studio",
                               checked=reglages.value("partage_auto", False, type=bool))
         self.auto.toggled.connect(lambda v: reglages.setValue("partage_auto", v))
         self.par_nom = QCheckBox("Utiliser le nom du PC (.local) plutôt que l'adresse IP",
@@ -652,9 +671,9 @@ class DialogueIphone(QDialog):
             "<li>iPhone sur le même Wi-Fi que ce PC</li>"
             "<li>Scanne le QR code avec l'appareil photo, ouvre dans <b>Safari</b></li>"
             "<li>Touche <b>Partager</b> (carré avec flèche) → <b>Sur l'écran d'accueil</b> → Ajouter</li></ol>"
-            "L'icône <b>ArduForge</b> ouvre ensuite tes projets en plein écran, en un clic.", wordWrap=True)
+            "L'icône <b>Cuivre</b> ouvre ensuite tes projets en plein écran, en un clic.", wordWrap=True)
         conseils = QLabel(
-            "• L'app lit les projets en direct : ce PC doit être allumé, avec ArduForge ouvert.<br>"
+            "• L'app lit les projets en direct : ce PC doit être allumé, avec Cuivre Studio ouvert.<br>"
             "• Pour que l'icône marche toujours, réserve une IP fixe à ce PC dans ta box "
             "(ou coche l'option .local).<br>"
             "• Hors de chez toi : installe Tailscale (gratuit) sur le PC et l'iPhone, puis utilise "
@@ -768,3 +787,152 @@ class DialogueAjoutModule(QDialog):
         b.button(QDialogButtonBox.StandardButton.Ok).setText("Ajouter au projet")
         v.addWidget(b)
         self.setMinimumWidth(440)
+
+
+# --------------------------------------------------------------------------
+# Bienvenue, Nouveautés, À propos : mêmes en-tête et style, aux couleurs du thème
+# --------------------------------------------------------------------------
+def _logo(taille: int) -> QLabel:
+    from .mise_a_jour import dossier_ressources
+    l = QLabel()
+    l.setPixmap(QIcon(str(dossier_ressources() / "cuivre.ico")).pixmap(taille, taille))
+    return l
+
+
+def _entete(titre: str, sous_titre: str, taille_logo=56) -> QHBoxLayout:
+    h = QHBoxLayout()
+    h.setSpacing(14)
+    h.addWidget(_logo(taille_logo))
+    bloc = QVBoxLayout()
+    bloc.setSpacing(2)
+    bloc.addWidget(QLabel(titre, objectName="grandTitre"))
+    bloc.addWidget(QLabel(sous_titre, objectName="discret", wordWrap=True))
+    h.addLayout(bloc, 1)
+    return h
+
+
+def lire_nouveautes() -> str:
+    from .mise_a_jour import dossier_ressources
+    for f in (dossier_ressources().parent / "NOUVEAUTES.md", dossier_ressources() / "NOUVEAUTES.md"):
+        try:
+            return f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+    return "Les notes de version sont introuvables."
+
+
+class DialogueNouveautes(QDialog):
+    """Notes de version, montrées une fois après chaque mise à jour (et dans Aide > Nouveautés)."""
+
+    def __init__(self, parent=None):
+        from . import NOM, __version__
+        super().__init__(parent)
+        self.setWindowTitle("Nouveautés")
+        self.resize(680, 620)
+        texte = QTextBrowser(openExternalLinks=True)
+        md = re.sub(r"^## Nouveautés de la (\S+)", r"#### Version \1", lire_nouveautes(), flags=re.M)
+        texte.setMarkdown(md)
+        texte.document().setDocumentMargin(12)
+        texte.setFrameShape(QFrame.Shape.NoFrame)
+        ok = QPushButton("C'est noté", default=True)
+        ok.clicked.connect(self.accept)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(22, 20, 22, 16)
+        v.setSpacing(14)
+        v.addLayout(_entete(f"Quoi de neuf dans {NOM} {__version__}", "Les changements des dernières versions."))
+        v.addWidget(texte, 1)
+        v.addWidget(ok, 0, Qt.AlignmentFlag.AlignRight)
+
+
+class DialogueBienvenue(QDialog):
+    """Premier lancement : l'essentiel, et la vérification d'arduino-cli."""
+    POINTS = [
+        ("🛡", "Ta carte d'abord", "Le code est compilé et vérifié avant chaque envoi ; la carte et le port sont "
+                                  "re-détectés et une liste de contrôle s'affiche avant d'écrire dans la carte."),
+        ("💾", "Rien ne se perd", "Sauvegarde automatique avant chaque téléversement, corbeille pour les "
+                                 "fichiers supprimés."),
+        ("⚡", "Bien brancher", "Outils > Aide au montage : schémas, consignes de sécurité et vérification des "
+                               "broches de ton projet."),
+        ("✦", "Assistant Claude (facultatif)", "Avec ta propre clé API. Il propose, tu valides : rien n'est "
+                                               "modifié, enregistré ou téléversé sans toi."),
+        ("🔒", "Tes données restent chez toi", "Aucune statistique collectée. Seule la recherche de mises à jour "
+                                              "contacte GitHub."),
+    ]
+
+    def __init__(self, cli_ok: bool, parent=None):
+        from . import NOM
+        super().__init__(parent)
+        self.setWindowTitle(f"Bienvenue dans {NOM}")
+        self.setMinimumWidth(600)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 22, 24, 18)
+        v.setSpacing(12)
+        v.addLayout(_entete(f"Bienvenue dans {NOM}", "Programmer tes cartes compatibles Arduino®, simplement "
+                                                     "et en toute sécurité.", 64))
+        for icone, titre, texte in self.POINTS:
+            h = QHBoxLayout()
+            h.setSpacing(12)
+            i = QLabel(icone)
+            i.setFixedWidth(26)
+            i.setStyleSheet("font-size:17px;")
+            h.addWidget(i, 0, Qt.AlignmentFlag.AlignTop)
+            h.addWidget(QLabel(f"<b>{titre}</b><br><span>{texte}</span>", wordWrap=True), 1)
+            v.addLayout(h)
+        v.addWidget(QLabel("POUR COMMENCER", objectName="section"))
+        if cli_ok:
+            v.addWidget(QLabel("✔ arduino-cli est installé : tout est prêt.", wordWrap=True))
+        else:
+            v.addWidget(QLabel("arduino-cli (l'outil officiel qui compile et envoie le code) n'est pas encore "
+                               "installé. Le bouton ouvre une fenêtre qui l'installe avec winget, l'installateur "
+                               "de Windows ; relance ensuite l'appli.", wordWrap=True))
+            b = QPushButton("Installer arduino-cli")
+            b.clicked.connect(self._installer_cli)
+            v.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
+        go = QPushButton("Commencer", default=True)
+        go.clicked.connect(self.accept)
+        v.addWidget(go, 0, Qt.AlignmentFlag.AlignRight)
+
+    def _installer_cli(self):
+        import subprocess
+        import sys
+        if sys.platform != "win32":
+            QMessageBox.information(self, "arduino-cli", "Installe arduino-cli depuis arduino.cc puis relance l'appli.")
+            return
+        try:  # fenêtre visible : l'utilisateur voit et accepte ce que fait winget
+            subprocess.Popen(["winget", "install", "--id", "ArduinoSA.CLI", "-e", "--source", "winget"],
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except OSError:
+            QMessageBox.information(self, "arduino-cli", "winget est introuvable : installe arduino-cli depuis "
+                                    "arduino.cc (page « Arduino CLI »), puis relance l'appli.")
+
+
+class DialogueAPropos(QDialog):
+    def __init__(self, page_versions: str, parent=None):
+        from . import NOM, __version__
+        super().__init__(parent)
+        self.setWindowTitle(f"À propos de {NOM}")
+        self.setMinimumWidth(560)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 22, 24, 18)
+        v.setSpacing(12)
+        v.addLayout(_entete(NOM, f"Version {__version__} · anciennement ArduForge Studio", 72))
+        texte = QLabel(
+            "Environnement de programmation en C++ pour cartes compatibles Arduino® et ESP.<br><br>"
+            "<b>Confidentialité</b> — aucune statistique ni télémétrie. Connexions réseau : recherche de mises à "
+            f"jour (<a href='{page_versions}'>page des versions</a>) et, seulement si tu l'utilises, l'API "
+            "Anthropic pour l'assistant Claude.<br><br>"
+            "<b>Composants tiers</b> — Qt / PySide6 (LGPL v3), Python (licence PSF), anthropic (MIT), keyring (MIT), "
+            "qrcode (BSD). arduino-cli (GPL v3) est installé séparément et piloté tel quel.<br><br>"
+            "<span style='font-size:11px'>Arduino® est une marque déposée d'Arduino SA. Cuivre Studio est un "
+            "logiciel indépendant, ni affilié à Arduino, ni approuvé par Arduino.</span>",
+            wordWrap=True, openExternalLinks=True, textFormat=Qt.TextFormat.RichText)
+        v.addWidget(texte)
+        nouveautes = QPushButton("Nouveautés")
+        nouveautes.clicked.connect(lambda: DialogueNouveautes(self).exec())
+        ok = QPushButton("Fermer", default=True)
+        ok.clicked.connect(self.accept)
+        h = QHBoxLayout()
+        h.addWidget(nouveautes)
+        h.addStretch()
+        h.addWidget(ok)
+        v.addLayout(h)

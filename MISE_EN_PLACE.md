@@ -33,14 +33,21 @@ Le jeton ne peut écrire que dans `arduforge-releases` : même en cas de fuite, 
 2. Commit puis `git push` sur `main`.
 3. GitHub voit la nouvelle version, construit l'appli sur Windows, la teste, crée l'installateur et le publie
    (~10 min, onglet *Actions* de `arduforge-studio`). Une version déjà publiée n'est jamais refaite.
-4. Les applis installées affichent le bandeau « ArduForge 1.1.0 est disponible ».
+4. Les applis installées affichent le bandeau « Cuivre Studio 1.5.0 est disponible ».
 
 ## 4. Première installation sur le PC
 
-Télécharge `ArduForge-Setup-1.0.0.exe` sur
+Télécharge `CuivreStudio-Setup-x.y.z.exe` sur
 https://github.com/clementdewailly-sketch/arduforge-releases/releases/latest et lance-le.
 
 Windows affiche « Windows a protégé votre ordinateur » (l'installateur n'est pas signé par un certificat payant) :
 **Informations complémentaires → Exécuter quand même**. Ensuite les mises à jour s'installent depuis l'appli.
 
-Tes projets (Documents\ArduForge), réglages, thèmes et raccourcis perso sont conservés à chaque mise à jour.
+Tes projets (Documents\ArduForge, ou Documents\Cuivre Studio pour une nouvelle installation), réglages, thèmes et raccourcis perso sont conservés à chaque mise à jour.
+
+## Nom de l'appli (depuis 1.5.0)
+
+L'appli s'appelle **Cuivre Studio**. Les noms internes restent ceux d'ArduForge pour ne rien casser :
+dépôts GitHub, identifiant d'installation (AppId), emplacement des réglages et des thèmes perso.
+Chaque version publie aussi une copie `ArduForge-Setup-x.y.z.exe` pour que les anciennes installations
+se mettent à jour d'elles-mêmes.

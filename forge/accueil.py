@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
                                QStackedWidget, QStyle, QStyledItemDelegate, QTabBar, QVBoxLayout, QWidget)
 
-from . import __version__
+from . import NOM, __version__
 from . import theme as themes
 from .explorer import dessiner_badge
 from . import animations
@@ -147,7 +147,7 @@ class Accueil(QWidget):
         # --- en-tête -------------------------------------------------------
         logo = QLabel()
         logo.setPixmap(icone.pixmap(48, 48))
-        titre = QLabel("ArduForge Studio", objectName="grandTitre")
+        titre = QLabel(NOM, objectName="grandTitre")
         version = QLabel(f"Version {__version__}", objectName="discret")
         bloc = QVBoxLayout()
         bloc.setSpacing(0)

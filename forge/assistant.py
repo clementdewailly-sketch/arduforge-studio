@@ -28,7 +28,7 @@ MODELE_DEFAUT = "claude-sonnet-5-5"
 SERVICE_CLE = "ArduForge Studio"
 MAX_CONTEXTE = 120_000  # caractères de code envoyés au maximum
 
-SYSTEME = """Tu es l'assistant de programmation intégré à ArduForge Studio, un environnement pour cartes \
+SYSTEME = """Tu es l'assistant de programmation intégré à Cuivre Studio, un environnement pour cartes \
 Arduino / ESP en C++. Tu réponds en français, de façon claire et concise, à un développeur.
 
 Priorité absolue : la sécurité de la carte, du PC et des composants. Signale toujours un risque matériel \
@@ -59,7 +59,7 @@ winget install Anthropic.ClaudeCode
    (ou, si winget n'est pas disponible : `irm https://claude.ai/install.ps1 | iex`)
 3. Reviens ici et clique sur **Revérifier**, puis sur **Se connecter** : la connexion se fait dans ton navigateur.
 
-Claude Code est lancé par ArduForge **sans aucun outil** : il ne peut ni lire tes fichiers, ni exécuter de commande, \
+Claude Code est lancé par Cuivre Studio **sans aucun outil** : il ne peut ni lire tes fichiers, ni exécuter de commande, \
 ni téléverser. Il répond seulement, et chaque modification passe par la différence que tu valides."""
 
 RE_FICHIER = re.compile(r"^\s*//\s*Fichier\s*:\s*(\S+)\s*$")
@@ -142,6 +142,14 @@ class Requete(QThread):
 # --------------------------------------------------------------------------
 INSTALLER_CLAUDE = "winget install Anthropic.ClaudeCode"
 _SANS_FENETRE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def claude_code_autorise(reglages) -> bool:
+    """Mode personnel uniquement : Anthropic n'autorise pas une appli distribuée à proposer la connexion
+    avec un abonnement Claude. Absent pour tout le monde, sauf sur le PC du développeur qui l'active
+    (raccourci caché dans Paramètres, ou variable d'environnement CUIVRE_CLAUDE_CODE=1)."""
+    return os.environ.get("CUIVRE_CLAUDE_CODE") == "1" or \
+        str(reglages.value("perso/claude_code", False)).lower() == "true"
 
 
 def trouver_claude() -> str:
@@ -465,9 +473,12 @@ class PanneauAssistant(QWidget):
         self.source.currentIndexChanged.connect(self._source_changee)
         self.etat_cc = QLabel(objectName="discret", textFormat=Qt.TextFormat.RichText)
         self.etat_cc.linkActivated.connect(self._action_cc)
-        ligne_source = QHBoxLayout()
+        self.bloc_source = QWidget()
+        ligne_source = QHBoxLayout(self.bloc_source)
+        ligne_source.setContentsMargins(0, 0, 0, 0)
         ligne_source.addWidget(QLabel("Réponses via"))
         ligne_source.addWidget(self.source, 1)
+        self.perso = claude_code_autorise(reglages)
         self.claude_code = "inconnu"
         self._verif: EtatClaudeCode | None = None
         self.relance_verif = QTimer(self, interval=4000, timeout=self.verifier_claude_code)
@@ -498,7 +509,7 @@ class PanneauAssistant(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 4, 8, 8)
         v.addLayout(haut)
-        v.addLayout(ligne_source)
+        v.addWidget(self.bloc_source)
         v.addWidget(self.etat_cc)
         v.addWidget(self.vue, 1)
         v.addLayout(rapides)
@@ -506,11 +517,22 @@ class PanneauAssistant(QWidget):
         v.addWidget(note)
 
         self.minuteur = QTimer(self, singleShot=True, interval=70, timeout=self.rendre)
-        self.rendre()
-        self._maj_etat_cc()
-        QTimer.singleShot(400, self.verifier_claude_code)
+        self.definir_mode_perso(self.perso)
 
     # --- source des réponses -------------------------------------------------
+    def definir_mode_perso(self, actif: bool):
+        """Affiche (ou retire) le choix « Mon compte Claude » ; sans lui, seule la clé API est utilisée."""
+        self.perso = bool(actif)
+        self.bloc_source.setVisible(self.perso)
+        self.etat_cc.setVisible(self.perso)
+        if self.perso:
+            QTimer.singleShot(400, self.verifier_claude_code)
+        else:
+            self.relance_verif.stop()
+        self._maj_etat_cc()
+        if not self.affichage:
+            self.rendre()
+
     def verifier_claude_code(self):
         if self._verif and self._verif.isRunning():
             return
@@ -536,6 +558,8 @@ class PanneauAssistant(QWidget):
 
     def backend(self) -> str:
         """« claude_code », « api » ou « » (rien de configuré)."""
+        if not self.perso:
+            return "api" if lire_cle() else ""
         choix = self.source.currentData()
         if choix == "claude_code":
             return "claude_code"
@@ -606,7 +630,10 @@ class PanneauAssistant(QWidget):
         if not self.affichage:
             cle = "" if self.backend() else (
                 f"<p>Pour commencer, connecte ton <b>compte Claude</b> (via Claude Code, sans clé) "
-                f"ou <a href='action:configurer' style='color:{t['accent']}'>configure une clé API Anthropic</a>.</p>")
+                f"ou <a href='action:configurer' style='color:{t['accent']}'>configure une clé API Anthropic</a>.</p>"
+                if self.perso else
+                f"<p>Pour commencer, <a href='action:configurer' style='color:{t['accent']}'>configure ta clé API "
+                f"Anthropic</a> (console.anthropic.com). Elle reste rangée dans le coffre de Windows.</p>")
             corps = (f"<div style='color:{t['texte2']}'><p style='font-size:15px;color:{t['texte']}'><b>✦ Assistant Claude</b></p>"
                      "<p>Je vois le fichier ouvert, les autres fichiers du projet et la dernière compilation.</p>"
                      "<p>Demande-moi d'expliquer, de corriger ou d'améliorer ton code : chaque modification "
@@ -639,12 +666,12 @@ class PanneauAssistant(QWidget):
         texte = texte.strip()
         if not texte or self.requete:
             return
-        if self.claude_code == "inconnu" and self._verif and self.source.currentData() != "api":
+        if self.perso and self.claude_code == "inconnu" and self._verif and self.source.currentData() != "api":
             self._verif.wait(5000)  # vérification du démarrage pas encore terminée
             QApplication.processEvents()
         source = self.backend()
         if not source:
-            if self.source.currentData() == "claude_code" or self.claude_code in ("deconnecte", "absent"):
+            if self.perso and (self.source.currentData() == "claude_code" or self.claude_code in ("deconnecte", "absent")):
                 self._action_cc("connexion" if self.claude_code == "deconnecte" else "installer")
             else:
                 self.configurer.emit()

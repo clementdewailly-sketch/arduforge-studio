@@ -1,4 +1,6 @@
-# ArduForge Studio
+# Cuivre Studio
+
+*Anciennement ArduForge Studio.* Logiciel indépendant pour cartes compatibles Arduino® (Arduino® est une marque d'Arduino SA ; Cuivre Studio n'y est pas affilié).
 
 Environnement de bureau (Windows) pour programmer des cartes Arduino/ESP en C++ :
 projets, en-têtes `.h`, compilation, téléversement sécurisé, moniteur série,
@@ -6,7 +8,7 @@ et consultation des projets depuis l'iPhone.
 
 ## Installation (Windows) — recommandé
 
-Télécharge et lance **ArduForge-Setup.exe** depuis
+Télécharge et lance **CuivreStudio-Setup-x.y.z.exe** depuis
 https://github.com/clementdewailly-sketch/arduforge-releases/releases/latest :
 icône sur le Bureau, pas besoin de Python. Les nouvelles versions sont proposées par un bandeau
 dans l'appli (ou menu **Aide > Rechercher les mises à jour**) ; rien ne s'installe sans ton accord,
@@ -107,9 +109,11 @@ raccourcis (`${1:nom}` = champ, `$0` = position finale) ; un raccourci perso peu
 
 Panneau **Assistant Claude** (Ctrl+L, ou bouton ✦ Assistant). Deux façons de le faire répondre (menu « Réponses via ») :
 
-- **Mon compte Claude (Claude Code)** — sans clé API, avec un abonnement Pro, Max, Team ou Enterprise.
+- **Mon compte Claude (Claude Code)** — *mode personnel du développeur, caché par défaut* (Anthropic n'autorise pas
+  une appli distribuée à proposer la connexion avec un abonnement Claude ; activable sur son propre PC par
+  Ctrl+Alt+Maj+C dans Outils > Paramètres). Sans clé API, avec un abonnement Pro, Max, Team ou Enterprise.
   Installe Claude Code une fois (`winget install Anthropic.ClaudeCode` dans PowerShell), puis clique sur
-  « Se connecter » dans le panneau : la connexion se fait dans ton navigateur. ArduForge lance Claude Code
+  « Se connecter » dans le panneau : la connexion se fait dans ton navigateur. Cuivre Studio lance Claude Code
   **sans aucun outil** : il ne peut ni lire tes fichiers, ni exécuter de commande, il répond seulement.
   Usage personnel, avec ton propre compte.
 - **Clé API Anthropic** — crée une clé sur console.anthropic.com, puis colle-la dans Outils > Paramètres
@@ -138,15 +142,15 @@ Outils > **Aide au montage** (Ctrl+M) :
 ## App iPhone
 
 Outils > **App iPhone…** → Activer → scanne le QR code → dans Safari : Partager → **Sur l'écran d'accueil**.
-L'icône ArduForge ouvre tes projets en plein écran : notes, cartes, état de la dernière compilation /
+L'icône Cuivre ouvre tes projets en plein écran : notes, cartes, état de la dernière compilation /
 du dernier téléversement, et tout le code coloré.
 
 - Ta **bibliothèque de modules** y est visible, avec le code coloré de chaque fichier.
 - **Partager** depuis l'iPhone : un fichier (AirDrop, Messages, Notes…), le texte brut à copier, un e-mail,
   ou tout un projet / module en `.zip`.
 - Lien fixe (l'icône reste valable) ; « Nouveau lien » le révoque.
-- Coche « Démarrer automatiquement » pour qu'elle soit toujours disponible quand ArduForge est ouvert.
-- Le PC doit être allumé avec ArduForge ouvert, sur le même Wi-Fi. Réserve une IP fixe au PC dans ta box.
+- Coche « Démarrer automatiquement » pour qu'elle soit toujours disponible quand Cuivre Studio est ouvert.
+- Le PC doit être allumé avec Cuivre Studio ouvert, sur le même Wi-Fi. Réserve une IP fixe au PC dans ta box.
 - Hors de chez toi : Tailscale (gratuit) sur le PC et l'iPhone.
 - Lecture seule, protégée par un jeton secret. Alternative sans PC allumé : dossier des projets dans iCloud Drive.
 
@@ -160,3 +164,9 @@ MonProjet/
   projet.json       ← carte, port, description, notes
   .sauvegardes/  .corbeille/  .build/
 ```
+
+## Plein écran, nouveautés
+
+- **F11** (Affichage > Plein écran) : tout l'écran pour le code, la disposition des panneaux est conservée.
+- Après chaque mise à jour, une fenêtre présente les nouveautés (aussi dans Aide > Nouveautés).
+- Premier lancement : fenêtre de bienvenue qui vérifie arduino-cli et propose de l'installer (winget).

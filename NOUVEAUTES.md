@@ -1,3 +1,18 @@
+## Nouveautés de la 1.5.0
+
+- **ArduForge Studio devient Cuivre Studio**, avec un nouveau logo (une piste de circuit en cuivre). Tes projets,
+  réglages, thèmes et raccourcis perso sont conservés.
+- **Thème Cuivre** aux couleurs de la marque (thème par défaut des nouvelles installations). Le thème « Arduino »
+  s'appelle désormais « Atelier ».
+- **Plein écran** : F11 (Affichage > Plein écran), la disposition des panneaux est conservée.
+- **Bienvenue** au premier lancement : l'essentiel sur la sécurité de ta carte, vérification d'arduino-cli et
+  installation en un clic.
+- **Nouveautés** affichées une fois après chaque mise à jour (et dans Aide > Nouveautés).
+- **À propos** refait : confidentialité (aucune télémétrie), composants tiers et leurs licences.
+- **Installateur** aux couleurs de l'appli, en thème sombre, avec la page des nouveautés avant l'installation.
+- Boîtes de message aux couleurs du thème (icônes comprises).
+- L'assistant Claude fonctionne avec une clé API Anthropic personnelle.
+
 ## Nouveautés de la 1.4.0
 
 - **Profils de transition** (Affichage > Apparence > Général > Transitions, bouton « ▶ Essayer ») :

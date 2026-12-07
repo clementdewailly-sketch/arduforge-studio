@@ -25,7 +25,8 @@ PAGE = f"https://github.com/{DEPOT_VERSIONS}/releases/latest"
 PREFIXE = f"https://github.com/{DEPOT_VERSIONS}/releases/download/"
 HOTES = {"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 TAILLE_MAX = 400 * 1024 * 1024
-RE_INSTALLATEUR = re.compile(r"^ArduForge-Setup-(\d+\.\d+\.\d+)\.exe$")
+# CuivreStudio-Setup-x.y.z.exe ; ArduForge-Setup-… reste publié en copie pour les anciennes versions de l'appli
+RE_INSTALLATEUR = re.compile(r"^(?:CuivreStudio|ArduForge)-Setup-(\d+\.\d+\.\d+)\.exe$")
 
 
 def version_tuple(v: str) -> tuple:
@@ -40,7 +41,7 @@ def est_installee() -> bool:
 def _ouvrir(url: str, delai=20):
     if not url.startswith("https://"):
         raise ValueError("adresse non sécurisée")
-    req = urllib.request.Request(url, headers={"User-Agent": f"ArduForge-Studio/{__version__}",
+    req = urllib.request.Request(url, headers={"User-Agent": f"CuivreStudio/{__version__}",
                                                "Accept": "application/vnd.github+json"})
     rep = urllib.request.urlopen(req, timeout=delai)
     hote = urlparse(rep.geturl()).hostname or ""
@@ -65,8 +66,10 @@ class Verification(QThread):
                 self.a_jour.emit()
                 return
             fichiers = {a.get("name"): a.get("browser_download_url", "") for a in data.get("assets", [])}
-            nom = next((n for n in fichiers if n and RE_INSTALLATEUR.match(n)
-                        and RE_INSTALLATEUR.match(n).group(1) == version), None)
+            noms = sorted((n for n in fichiers if n and RE_INSTALLATEUR.match(n)
+                           and RE_INSTALLATEUR.match(n).group(1) == version),
+                          key=lambda n: not n.startswith("CuivreStudio"))  # le nouveau nom d'abord
+            nom = noms[0] if noms else None
             if not nom or f"{nom}.sha256" not in fichiers:
                 self.erreur.emit("La version publiée est incomplète.")
                 return
@@ -95,7 +98,7 @@ class Telechargement(QThread):
             if not re.fullmatch(r"[0-9a-f]{64}", attendu):
                 raise ValueError("empreinte SHA-256 illisible")
 
-            dossier = Path(tempfile.gettempdir()) / "ArduForge-maj"
+            dossier = Path(tempfile.gettempdir()) / "CuivreStudio-maj"
             dossier.mkdir(exist_ok=True)
             partiel = dossier / (nom + ".partiel")
             h, recu = hashlib.sha256(), 0
@@ -128,7 +131,7 @@ def lancer_installation(chemin: str):
     """Lance l'installateur vérifié (mode silencieux) ; il relance l'appli une fois terminé."""
     chemin = Path(chemin)
     if not (chemin.is_file() and RE_INSTALLATEUR.match(chemin.name)
-            and chemin.parent == Path(tempfile.gettempdir()) / "ArduForge-maj"):
+            and chemin.parent == Path(tempfile.gettempdir()) / "CuivreStudio-maj"):
         raise ValueError("installateur introuvable")
     options = {}
     if sys.platform == "win32":
@@ -144,7 +147,7 @@ def dossier_ressources() -> Path:
 
 def nettoyer_anciens():
     """Supprime les installateurs déjà utilisés (au démarrage suivant)."""
-    dossier = Path(tempfile.gettempdir()) / "ArduForge-maj"
+    dossier = Path(tempfile.gettempdir()) / "CuivreStudio-maj"
     if dossier.is_dir():
         for f in dossier.iterdir():
             if f.is_file() and (RE_INSTALLATEUR.match(f.name) or f.name.endswith(".partiel")):

@@ -48,8 +48,8 @@ jobs:
       - name: Construire l'application (.exe)
         if: env.DEJA_PUBLIEE != '1'
         run: >
-          python -m PyInstaller --noconfirm --windowed --name "ArduForge Studio"
-          --icon assets/arduforge.ico --add-data "assets;assets"
+          python -m PyInstaller --noconfirm --windowed --name "Cuivre Studio"
+          --icon assets/cuivre.ico --add-data "assets;assets" --add-data "NOUVEAUTES.md;."
           --hidden-import keyring.backends.Windows
           main.py
 
@@ -60,7 +60,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          $p = Start-Process -FilePath "dist\ArduForge Studio\ArduForge Studio.exe" -ArgumentList "--auto-test" -PassThru -Wait
+          $p = Start-Process -FilePath "dist\Cuivre Studio\Cuivre Studio.exe" -ArgumentList "--auto-test" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "L'application ne démarre pas (code $($p.ExitCode))" }
 
       - name: Installateur (Inno Setup)
@@ -70,16 +70,22 @@ jobs:
           choco upgrade innosetup -y --no-progress
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DVersion=$env:VERSION" installateur\ArduForge.iss
+          Write-Host "Inno Setup : $((Get-Item $iscc).VersionInfo.ProductVersion)"
+          python installateur\notes.py
+          & $iscc "/DVersion=$env:VERSION" installateur\CuivreStudio.iss
           if ($LASTEXITCODE -ne 0) { throw "Échec de l'installateur" }
 
       - name: Empreinte SHA-256
         if: env.DEJA_PUBLIEE != '1'
         shell: pwsh
         run: |
-          $f = "installateur\sortie\ArduForge-Setup-$env:VERSION.exe"
-          (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() | Out-File -NoNewline -Encoding ascii "$f.sha256"
-          Get-Content "$f.sha256"
+          $f = "installateur\sortie\CuivreStudio-Setup-$env:VERSION.exe"
+          # copie sous l'ancien nom : les versions ArduForge déjà installées la trouvent et se mettent à jour
+          Copy-Item $f "installateur\sortie\ArduForge-Setup-$env:VERSION.exe"
+          foreach ($g in @($f, "installateur\sortie\ArduForge-Setup-$env:VERSION.exe")) {
+            (Get-FileHash $g -Algorithm SHA256).Hash.ToLower() | Out-File -NoNewline -Encoding ascii "$g.sha256"
+            Get-Content "$g.sha256"
+          }
 
       - name: Publier dans le dépôt public des versions
         if: env.DEJA_PUBLIEE != '1'
@@ -90,7 +96,7 @@ jobs:
           # Dépôt encore vide : on crée un premier fichier, sinon GitHub refuse les versions
           gh api "repos/$env:DEPOT_VERSIONS/contents/README.md" *> $null
           if ($LASTEXITCODE -ne 0) {
-            $texte = "# ArduForge Studio`n`nInstallateurs Windows d'ArduForge Studio : télécharge la dernière version dans **Releases**.`n"
+            $texte = "# Cuivre Studio`n`nInstallateurs Windows de Cuivre Studio : télécharge la dernière version dans **Releases**.`n"
             $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($texte))
             gh api -X PUT "repos/$env:DEPOT_VERSIONS/contents/README.md" -f message="Initialisation" -f content=$b64 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Impossible d'initialiser $env:DEPOT_VERSIONS" }
@@ -99,8 +105,22 @@ jobs:
           gh release delete "v$env:VERSION" --repo $env:DEPOT_VERSIONS --yes --cleanup-tag *> $null
           $global:LASTEXITCODE = 0
           gh release create "v$env:VERSION" --target main `
+            "installateur\sortie\CuivreStudio-Setup-$env:VERSION.exe" `
+            "installateur\sortie\CuivreStudio-Setup-$env:VERSION.exe.sha256" `
             "installateur\sortie\ArduForge-Setup-$env:VERSION.exe" `
             "installateur\sortie\ArduForge-Setup-$env:VERSION.exe.sha256" `
             --repo $env:DEPOT_VERSIONS `
-            --title "ArduForge Studio $env:VERSION" `
+            --title "Cuivre Studio $env:VERSION" `
             --notes-file NOUVEAUTES.md
+
+      - name: Page d'accueil du dépôt des versions
+        if: env.DEJA_PUBLIEE != '1'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          $sha = gh api "repos/$env:DEPOT_VERSIONS/contents/README.md" --jq .sha
+          $texte = Get-Content -Raw -Encoding utf8 installateur\README-versions.md
+          $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($texte))
+          gh api -X PUT "repos/$env:DEPOT_VERSIONS/contents/README.md" -f message="Cuivre Studio $env:VERSION" -f content=$b64 -f sha=$sha | Out-Null
+          $global:LASTEXITCODE = 0

@@ -26,6 +26,18 @@ THEMES = {
         "badge_ino": "#8b9cff", "badge_h": "#c3a6ff", "badge_cpp": "#7fd1c7",
         "erreur": "#ff7b7b", "succes": "#7ddc9a", "info": "#8b9cff",
     },
+    "cuivre": {
+        "titre": "Cuivre", "sombre": True,
+        "fond": "#111214", "surface": "#16181b", "surface2": "#1f2227", "bordure": "#2a2d34",
+        "texte": "#ece4dc", "texte2": "#9b948c", "texte3": "#5d5852", "accent": "#e8874c",
+        "accent_texte": "#1f0e04",
+        "editeur": "#141619", "ligne": "#1a1d21", "num": "#4b4740", "num_fond": "#141619",
+        "selection": "#3b2b20", "controle": "#ff8f66", "mot": "#e2ad7c", "arduino": "#5ad1c0", "chaine": "#a7d58c",
+        "nombre": "#f2c46d", "comment": "#6c665f", "prepro": "#d590c8",
+        "variable": "#e8ddd2", "fonction": "#ffb27a", "classe": "#7fd6c2", "constante": "#f4cf86",
+        "badge_ino": "#e8874c", "badge_h": "#d590c8", "badge_cpp": "#5ad1c0",
+        "erreur": "#f2706b", "succes": "#8fd17a", "info": "#6fb3e8",
+    },
     "minuit": {
         "titre": "Minuit", "sombre": True,
         "fond": "#0c111b", "surface": "#111827", "surface2": "#182235", "bordure": "#1e2a40",
@@ -63,7 +75,7 @@ THEMES = {
         "erreur": "#c43d3d", "succes": "#2f8a4f", "info": "#3e6fb0",
     },
     "arduino": {
-        "titre": "Arduino", "sombre": False,
+        "titre": "Atelier", "sombre": False,
         "fond": "#f2f6f7", "surface": "#ffffff", "surface2": "#e6eef0", "bordure": "#d6e2e5",
         "texte": "#1e2c31", "texte2": "#687c83", "texte3": "#a8b8bd", "accent": "#00979d",
         "accent_texte": "#ffffff",
@@ -100,7 +112,7 @@ THEMES = {
     },
 }
 ANCIENS = {"sombre": "graphite", "clair": "papier"}  # anciens réglages
-DEFAUT = "minuit"
+DEFAUT = "cuivre"  # thème de la marque, pour les nouvelles installations
 APERCU = "__apercu__"  # thème temporaire pendant l'édition
 
 GROUPES = [

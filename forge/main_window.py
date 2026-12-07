@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget,
                                QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
                                QPushButton, QToolBar, QVBoxLayout, QWidget)
 
-from . import __version__, animations, theme
+from . import NOM, __version__, animations, theme
+from . import dialogs
 from . import mise_a_jour as maj
 from . import bibliotheque as biblio
 from .accueil import Accueil
@@ -64,11 +65,12 @@ class Console(QPlainTextEdit):
 class FenetrePrincipale(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("ArduForge Studio")
+        self.setWindowTitle(NOM)
         self.resize(1300, 820)
-        self.r = QSettings("ArduForge", "ArduForge")
+        self.r = QSettings("ArduForge", "ArduForge")  # nom interne conservé : réglages des utilisateurs existants
+        self._premier_lancement = not self.r.contains("theme") and not self.r.contains("version_vue")
         if not self.r.value("racine"):
-            self.r.setValue("racine", str(Path.home() / "Documents" / "ArduForge"))
+            self.r.setValue("racine", str(Path.home() / "Documents" / NOM))
         Path(self.racine).mkdir(parents=True, exist_ok=True)
 
         self.projet: Projet | None = None
@@ -114,6 +116,7 @@ class FenetrePrincipale(QMainWindow):
         self.minuteur_ports = QTimer(self, interval=2000, timeout=self._surveiller_ports)
         self.minuteur_ports.start()
         QTimer.singleShot(300, self._demarrage)
+        QTimer.singleShot(900, self._accueillir)
         maj.nettoyer_anciens()
         QTimer.singleShot(4000, lambda: self.verifier_maj(silencieux=True))
         if self.r.value("partage_auto", False, type=bool):
@@ -148,7 +151,7 @@ class FenetrePrincipale(QMainWindow):
         self.onglets = ZoneOnglets(self.contexte)
         self.onglets.tabCloseRequested.connect(self.fermer_onglet)
         self.onglets.currentChanged.connect(lambda _: self._maj_contexte())
-        self.accueil = Accueil(QIcon(str(maj.dossier_ressources() / "arduforge.ico")))
+        self.accueil = Accueil(QIcon(str(maj.dossier_ressources() / "cuivre.ico")))
         self.accueil.action.connect(self._action_accueil)
         self.pile = QStackedWidget()
         self.pile.addWidget(self.onglets)
@@ -284,11 +287,13 @@ class FenetrePrincipale(QMainWindow):
         self._action("Agrandir le texte", lambda: self.taille_police(+1), "Ctrl++", m)
         self._action("Réduire le texte", lambda: self.taille_police(-1), "Ctrl+-", m)
         m.addSeparator()
+        self.a_plein_ecran = self._action("Plein écran", self.basculer_plein_ecran, "F11", m, checkable=True)
         self._action("Réinitialiser la disposition", lambda: self.restoreState(self.etat_defaut), None, m)
 
         m = mb.addMenu("&Aide")
+        self._action("Nouveautés", lambda: dialogs.DialogueNouveautes(self).exec(), None, m)
         self._action("Rechercher les mises à jour…", lambda: self.verifier_maj(silencieux=False), None, m)
-        self._action("À propos d'ArduForge Studio", self.a_propos, None, m)
+        self._action(f"À propos de {NOM}", self.a_propos, None, m)
         m = mb.addMenu("&Outils")
         self.a_assistant = self._action("Assistant Claude", self.montrer_assistant, "Ctrl+L", m)
         self.a_raccourcis = self._action("Raccourcis de code", self.montrer_raccourcis, "Ctrl+J", m)
@@ -455,7 +460,7 @@ class FenetrePrincipale(QMainWindow):
             return False
         self._sauver_notes()
         self.projet = None
-        self.setWindowTitle("ArduForge Studio")
+        self.setWindowTitle(NOM)
         self.notes.blockSignals(True)
         self.notes.clear()
         self.notes.blockSignals(False)
@@ -646,7 +651,7 @@ class FenetrePrincipale(QMainWindow):
             self.console.ecrire(str(e), "err")
             return
         self.r.setValue("dernier_projet", self.projet.nom)
-        self.setWindowTitle(f"{self.projet.nom} — ArduForge Studio")
+        self.setWindowTitle(f"{self.projet.nom} — {NOM}")
         self.notes.blockSignals(True)
         self.notes.setPlainText(self.projet.meta.get("notes", ""))
         self.notes.blockSignals(False)
@@ -1306,7 +1311,7 @@ class FenetrePrincipale(QMainWindow):
 
     def _maj_disponible(self, info):
         self.maj_info = info
-        self.lbl_maj.setText(f"✨  <b>ArduForge {info['version']}</b> est disponible "
+        self.lbl_maj.setText(f"✨  <b>{NOM} {info['version']}</b> est disponible "
                              f"(tu as la {__version__}).")
         self.b_installer.setText("Installer et redémarrer" if maj.est_installee() else "Télécharger")
         self.b_installer.setEnabled(True)
@@ -1333,7 +1338,7 @@ class FenetrePrincipale(QMainWindow):
         self.b_installer.setEnabled(False)
         self._telechargement = maj.Telechargement(self.maj_info, self)
         self._telechargement.progression.connect(
-            lambda p: self.lbl_maj.setText(f"Téléchargement d'ArduForge {self.maj_info['version']}… {p} %"))
+            lambda p: self.lbl_maj.setText(f"Téléchargement de {NOM} {self.maj_info['version']}… {p} %"))
         self._telechargement.erreur.connect(self._maj_erreur)
         self._telechargement.fini.connect(self._maj_prete)
         self._telechargement.start()
@@ -1345,16 +1350,38 @@ class FenetrePrincipale(QMainWindow):
 
     def _maj_prete(self, chemin):
         self._installateur = chemin
-        self.lbl_maj.setText(f"✔  ArduForge {self.maj_info['version']} est prête : l'appli va se fermer, "
+        self.lbl_maj.setText(f"✔  {NOM} {self.maj_info['version']} est prête : l'appli va se fermer, "
                              "s'installer puis se rouvrir.")
         self.b_installer.setText("Installer maintenant")
         self.b_installer.setEnabled(True)
         self.close()  # demande d'enregistrer les fichiers modifiés ; si annulé, le bandeau reste
 
     def a_propos(self):
-        QMessageBox.about(self, "À propos", f"<b>ArduForge Studio {__version__}</b><br>"
-                          "Environnement de programmation Arduino / ESP en C++.<br><br>"
-                          f"Mises à jour : <a href='{maj.PAGE}'>{maj.DEPOT_VERSIONS}</a>")
+        dialogs.DialogueAPropos(maj.PAGE, self).exec()
+
+    def basculer_plein_ecran(self, actif):
+        """F11 : tout l'écran pour le code ; la disposition des panneaux est conservée."""
+        if actif:
+            self._etait_agrandie = self.isMaximized()
+            self.showFullScreen()
+            self.toast.montrer("Plein écran · F11 pour revenir", 2200)
+        elif getattr(self, "_etait_agrandie", True):
+            self.showMaximized()
+        else:
+            self.showNormal()
+
+    def _accueillir(self):
+        """Premier lancement : Bienvenue ; après une mise à jour : Nouveautés (une seule fois par version)."""
+        if "--auto-test" in sys.argv:
+            return
+        vue = self.r.value("version_vue", "")
+        self.r.setValue("version_vue", __version__)
+        if vue == __version__:
+            return
+        if self._premier_lancement:
+            dialogs.DialogueBienvenue(self.cli.disponible(), self).exec()
+        else:
+            dialogs.DialogueNouveautes(self).exec()
 
     def closeEvent(self, e):
         if self._installateur and self.cli.est_occupe:

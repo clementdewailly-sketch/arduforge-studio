@@ -1,4 +1,4 @@
-"""App iPhone ArduForge : web-app installable sur l'écran d'accueil, en LECTURE SEULE.
+"""App iPhone Cuivre Studio : web-app installable sur l'écran d'accueil, en LECTURE SEULE.
 
 - Servie par le PC (même Wi-Fi), protégée par un jeton secret stable (révocable).
 - Manifest + icône : « Partager > Sur l'écran d'accueil » dans Safari crée une vraie icône,
@@ -45,27 +45,13 @@ def nom_reseau() -> str:
 
 
 def icone_png(t: dict, taille: int) -> bytes:
-    """Icône de l'app : dégradé de l'accent, « </> » au centre."""
-    img = QImage(taille, taille, QImage.Format.Format_ARGB32)
-    img.fill(QColor(t["fond"]))
-    p = QPainter(img)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    g = QLinearGradient(0, 0, taille, taille)
-    g.setColorAt(0, QColor(t["accent"]).lighter(115))
-    g.setColorAt(1, QColor(t["accent"]).darker(125))
-    p.setBrush(g)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawRect(0, 0, taille, taille)
-    f = QFont()
-    f.setPixelSize(int(taille * 0.36))
-    f.setBold(True)
-    p.setFont(f)
-    p.setPen(QColor(t["accent_texte"]))
-    p.drawText(QRectF(0, -taille * 0.04, taille, taille), Qt.AlignmentFlag.AlignCenter, "</>")
-    f.setPixelSize(int(taille * 0.11))
-    p.setFont(f)
-    p.drawText(QRectF(0, taille * 0.62, taille, taille * 0.2), Qt.AlignmentFlag.AlignCenter, "ArduForge")
-    p.end()
+    """Icône de l'app iPhone : le logo Cuivre Studio (carré plein, iOS arrondit lui-même les coins)."""
+    from .mise_a_jour import dossier_ressources
+    img = QImage(str(dossier_ressources() / ("cuivre-ios-180.png" if taille <= 180 else "cuivre-ios-512.png")))
+    if img.isNull():
+        img = QImage(taille, taille, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#11161c"))
+    img = img.scaled(taille, taille, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
     tampon = QByteArray()
     buf = QBuffer(tampon)
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -164,7 +150,7 @@ class ServeurPartage:
         partage = self
 
         class Gestion(BaseHTTPRequestHandler):
-            server_version = "ArduForge"
+            server_version = "CuivreStudio"
             sys_version = ""
 
             def log_message(self, *a):
@@ -195,7 +181,7 @@ class ServeurPartage:
                 if not partage.jeton or not secrets.compare_digest(t, partage.jeton):
                     return self._envoyer(403, partage._page("Accès refusé",
                                          "<div class=vide>Lien invalide ou révoqué.<br>Rescanne le QR code "
-                                         "depuis ArduForge Studio.</div>", "", ""))
+                                         "depuis Cuivre Studio.</div>", "", ""))
                 try:
                     if u.path == "/manifest.webmanifest":
                         return self._envoyer(200, partage._manifest(), "application/manifest+json")
@@ -220,7 +206,7 @@ class ServeurPartage:
     def _manifest(self):
         t = self.theme
         return json.dumps({
-            "name": "ArduForge", "short_name": "ArduForge", "lang": "fr",
+            "name": "Cuivre Studio", "short_name": "Cuivre", "lang": "fr",
             "start_url": f"/?t={self.jeton}", "scope": "/", "display": "standalone",
             "background_color": t["fond"], "theme_color": t["fond"],
             "icons": [{"src": "/icone-180.png", "sizes": "180x180", "type": "image/png"},
@@ -240,7 +226,7 @@ class ServeurPartage:
                 f"<meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'>"
                 f"<meta name=apple-mobile-web-app-capable content=yes>"
                 f"<meta name=mobile-web-app-capable content=yes>"
-                f"<meta name=apple-mobile-web-app-title content=ArduForge>"
+                f"<meta name=apple-mobile-web-app-title content=Cuivre>"
                 f"<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>"
                 f"<meta name=theme-color content='{th['fond']}'>"
                 f"<link rel=apple-touch-icon href=/icone-180.png>"
@@ -327,8 +313,8 @@ class ServeurPartage:
                  + ("".join(cartes) or "<div class=vide>Aucun projet pour l'instant.</div>")
                  + f'<div class=section><span>Ma bibliothèque de modules</span><span>{len(modules)}</span></div>'
                  + (f'<div class=groupe>{"".join(modules)}</div>' if modules
-                    else "<div class=info>Aucun module : crée-en depuis l'Accueil d'ArduForge sur le PC.</div>"))
-        return self._page("ArduForge", corps, "", t)
+                    else "<div class=info>Aucun module : crée-en depuis l'Accueil de Cuivre Studio sur le PC.</div>"))
+        return self._page("Cuivre Studio", corps, "", t)
 
     def _ligne(self, base, f, rel, q, sous):
         return (f'<a class=ligne href="{base}/f/{quote(rel)}{q}">{self._badge(f.suffix)}'
