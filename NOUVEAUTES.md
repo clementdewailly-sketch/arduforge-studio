@@ -1,3 +1,22 @@
+## Nouveautés de la 1.11.0
+
+- **Contrôle des broches** à chaque vérification et avant chaque téléversement (Uno, Nano, Pro Mini, Mega ;
+  contrôles généraux pour les autres cartes). L'appli te signale :
+  - deux noms pour la même broche (ex. LED et buzzer sur 9) : risque de court-circuit entre deux sorties ;
+  - une sortie sur les broches 0 et 1 alors que Serial est utilisé (liaison USB) ;
+  - digitalWrite sans pinMode(…, OUTPUT), analogWrite sur une broche sans PWM, analogRead sur une broche non
+    analogique, A6/A7 du Nano utilisées en numérique, broche qui n'existe pas sur la carte.
+  Les remarques s'affichent dans la Sortie (double-clic pour aller à la ligne) ; celles qui touchent au matériel
+  apparaissent aussi dans la fenêtre de téléversement, avec une case à cocher. Ton code n'est jamais modifié.
+- **Jauges mémoire** dans la barre d'état après chaque compilation : Flash et RAM, avec alerte quand la RAM
+  dépasse 75 % (au-delà, la carte peut planter au hasard) et l'astuce F("…") pour l'alléger.
+- **Traceur série** (bouton 📈 Traceur du moniteur série) : les nombres envoyés par Serial.println deviennent des
+  courbes en direct, jusqu'à 8 à la fois, avec légende et dernière valeur. Formats : « 512 », « 12,34 » ou
+  « temp:21.5 hum:40 ». Décocher « Défilement auto » fige les courbes.
+- **Rechercher / remplacer** : Ctrl+F dans le fichier ouvert, Ctrl+Shift+F dans tout le projet. Respect des
+  majuscules, mot entier, expressions régulières ; Entrée passe au résultat suivant. « Remplacer tout » modifie
+  les fichiers sans les enregistrer : Ctrl+Z annule dans chacun.
+
 ## Nouveautés de la 1.10.0
 
 - **Animations plus fluides** : elles suivent maintenant la fréquence de ton écran (60, 120, 144 Hz…) au lieu

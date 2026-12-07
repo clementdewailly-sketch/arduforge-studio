@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QIcon, QDesktopServices, QFontDatabase, QKeySequence, QTextCharFormat
+from PySide6.QtGui import (QAction, QColor, QIcon, QDesktopServices, QFontDatabase, QKeySequence, QTextCharFormat,
+                           QTextCursor)
 from PySide6.QtSerialPort import QSerialPortInfo
 from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget, QFileDialog, QFrame, QHBoxLayout,
                                QStackedWidget,
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget,
                                QPushButton, QToolBar, QVBoxLayout, QWidget)
 
 from . import NOM, __version__, animations, theme
-from . import dialogs, polices, session
+from . import broches, dialogs, polices, session
 from . import session_ui as SessionUI
 from .session import LiaisonEditeur
 from .session_ui import PanneauSession
@@ -23,19 +24,21 @@ from . import mise_a_jour as maj
 from . import bibliotheque as biblio
 from .accueil import Accueil
 from .assistant import DialogueDiff, PanneauAssistant
-from .cli import ArduinoCli, trouver_cli
+from .cli import ArduinoCli, memoire, trouver_cli
 from .dialogs import (DialogueAjoutModule, DialogueApparence, DialogueIphone, DialogueModule, DialogueNom,
                       DialogueParametres,
                       DialogueTeleversement)
 from .editor import EditeurCode
+from .jauges import SEUIL_RAM, JaugesMemoire
 from .explorer import BarreContexte, Explorateur, ZoneOnglets, fichier_associe, icone_badge
 from .raccourcis import PanneauRaccourcis
+from .recherche import PanneauRecherche
 from .project import ErreurProjet, Projet, lister_projets, nom_valide
 from .serial_monitor import MoniteurSerie
 from .share_server import ServeurPartage
 
 RE_ERREUR = re.compile(r"((?:[A-Za-z]:)?[^:\n]+\.(?:ino|h|hpp|cpp|c)):(\d+):(?:\d+:)?\s*(error|warning|erreur)?")
-GENRES = {"err": "erreur", "info": "info", "ok": "succes"}  # type de message -> couleur du thème
+GENRES = {"err": "erreur", "info": "info", "ok": "succes", "warn": "#f59e0b"}  # type de message -> couleur du thème
 
 
 class Console(QPlainTextEdit):
@@ -51,7 +54,7 @@ class Console(QPlainTextEdit):
     def ecrire(self, texte, genre="out"):
         fmt = QTextCharFormat()
         if genre in GENRES:
-            fmt.setForeground(QColor(self.couleurs[GENRES[genre]]))
+            fmt.setForeground(QColor(self.couleurs.get(GENRES[genre], GENRES[genre])))
         c = self.textCursor()
         c.movePosition(c.MoveOperation.End)
         c.insertText(texte if texte.endswith("\n") else texte + "\n", fmt)
@@ -235,6 +238,14 @@ class FenetrePrincipale(QMainWindow):
         self.d_moniteur = self._dock("Moniteur série", "moniteur", self.moniteur,
                                      Qt.DockWidgetArea.BottomDockWidgetArea)
         self.tabifyDockWidget(self.d_sortie, self.d_moniteur)
+        self.recherche = PanneauRecherche(self._fichiers_projet,
+                                          lambda: str(ed.chemin) if (ed := self.onglets.currentWidget()) else "",
+                                          lambda: theme.get(self.r.value("theme")),
+                                          lambda: self.projet.chemin if self.projet else None)
+        self.recherche.aller.connect(self._aller_resultat)
+        self.recherche.remplacer_fichiers.connect(self._remplacer_fichiers)
+        self.d_recherche = self._dock("Rechercher", "recherche", self.recherche, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.tabifyDockWidget(self.d_moniteur, self.d_recherche)
         self.d_sortie.raise_()
         self.assistant = PanneauAssistant(self._contexte_assistant, self.r)
         self.assistant.appliquer.connect(self.appliquer_proposition)
@@ -268,6 +279,8 @@ class FenetrePrincipale(QMainWindow):
         self.resizeDocks([self.d_sortie], [190], Qt.Orientation.Vertical)
 
         self.lbl_etat = QLabel()
+        self.jauges = JaugesMemoire(lambda: theme.get(self.r.value("theme")))
+        self.statusBar().addPermanentWidget(self.jauges)
         self.statusBar().addPermanentWidget(self.lbl_etat)
 
     def _action(self, texte, fn, raccourci=None, menu=None, checkable=False):
@@ -306,12 +319,16 @@ class FenetrePrincipale(QMainWindow):
         self.a_arreter = self._action("Arrêter", self.arreter, None, m)
         self.a_arreter.setEnabled(False)
         m.addSeparator()
+        self._action("Rechercher dans le fichier", lambda: self.rechercher(True), "Ctrl+F", m)
+        self._action("Rechercher dans le projet", lambda: self.rechercher(False), "Ctrl+Shift+F", m)
+        m.addSeparator()
         self._action("Installer une bibliothèque…", self.installer_lib, None, m)
         self._action("Sauvegarder maintenant", self.sauvegarde_manuelle, None, m)
         self._action("Ouvrir les sauvegardes", lambda: self.ouvrir_dossier(".sauvegardes"), None, m)
 
         m = mb.addMenu("&Affichage")
-        for d in (self.d_projets, self.d_raccourcis, self.d_carte, self.d_notes, self.d_assistant, self.d_sortie, self.d_moniteur):
+        for d in (self.d_projets, self.d_raccourcis, self.d_carte, self.d_notes, self.d_assistant, self.d_sortie,
+                  self.d_moniteur, self.d_recherche):
             m.addAction(d.toggleViewAction())
         m.addSeparator()
         self._action("Apparence…", self.apparence, "Ctrl+Shift+A", m)
@@ -384,6 +401,7 @@ class FenetrePrincipale(QMainWindow):
         animations.configurer(self.r.value("transition", "theme"), self.r.value("amplitude", "normale"),
                               str(self.r.value("ondes_clic", True)).lower() != "false")
         self.console.couleurs = t
+        self.moniteur.definir_theme(t)
         for i, ed in enumerate(self._editeurs()):
             ed.appliquer_theme(nom)
             ed.changer_police(taille, famille)
@@ -691,6 +709,7 @@ class FenetrePrincipale(QMainWindow):
             self.console.ecrire(str(e), "err")
             return
         self.r.setValue("dernier_projet", self.projet.nom)
+        self.jauges.definir({})  # les jauges reviennent à la prochaine compilation de ce projet
         self.setWindowTitle(f"{self.projet.nom} — {NOM}")
         self.notes.blockSignals(True)
         self.notes.setPlainText(self.projet.meta.get("notes", ""))
@@ -1049,10 +1068,13 @@ class FenetrePrincipale(QMainWindow):
         if effacer:
             self.console.clear()
         self.d_sortie.raise_()
+        self._controle_broches(fqbn)
         self.console.ecrire(f"Compilation de {self.projet.nom} pour {fqbn}…", "info")
 
-        def fin(ok, _):
+        def fin(ok, sortie):
             self._noter("derniere_compilation", {"ok": ok})
+            if ok:
+                self._afficher_memoire(memoire(sortie))
             self.console.ecrire("✔ Compilation réussie." if ok else
                                 "✘ Échec de la compilation (double-clic sur une erreur pour y aller).",
                                 "ok" if ok else "err")
@@ -1061,6 +1083,65 @@ class FenetrePrincipale(QMainWindow):
             if ok and puis:
                 puis()
         self.cli.compiler(self.projet.chemin, fqbn, self.projet.dossier_build, fin)
+
+    # ======================================================================
+    # Rechercher / remplacer
+    # ======================================================================
+    def rechercher(self, fichier_seul: bool):
+        if not self._projet_requis():
+            return
+        ed = self.onglets.currentWidget()
+        selection = ed.textCursor().selectedText() if isinstance(ed, EditeurCode) else ""
+        self.d_recherche.show()
+        self.d_recherche.raise_()
+        self.recherche.preparer(selection, fichier_seul and isinstance(ed, EditeurCode))
+
+    def _aller_resultat(self, chemin, ligne, col, longueur):
+        ed = self.ouvrir_fichier(Path(chemin))
+        if not ed:
+            return
+        bloc = ed.document().findBlockByNumber(ligne - 1)
+        c = QTextCursor(bloc)
+        c.setPosition(bloc.position() + col)
+        c.setPosition(bloc.position() + col + longueur, QTextCursor.MoveMode.KeepAnchor)
+        ed.setTextCursor(c)
+        ed.centerCursor()
+
+    def _remplacer_fichiers(self, nouveaux: dict):
+        faits, refuses = 0, []
+        for chemin, texte in nouveaux.items():
+            ed = self.ouvrir_fichier(Path(chemin))
+            if ed is None or ed.isReadOnly():
+                refuses.append(Path(chemin).name)
+                continue
+            ed.remplacer_tout(texte)  # une étape annulable (Ctrl+Z), non enregistrée
+            faits += 1
+        self.toast.montrer(f"Remplacé dans {faits} fichier(s) — rien n'est enregistré, Ctrl+Z pour annuler", 3200)
+        if refuses:
+            self.console.ecrire("Non modifiés (lecture seule) : " + ", ".join(refuses), "warn")
+
+    def _alertes_broches(self, fqbn) -> list:
+        try:
+            return broches.analyser(self._fichiers_projet(), fqbn, self.projet.chemin)
+        except Exception:  # l'analyse ne doit jamais bloquer une compilation
+            return []
+
+    def _controle_broches(self, fqbn):
+        alertes = self._alertes_broches(fqbn)
+        if alertes:
+            self.console.ecrire(f"Contrôle des broches : {len(alertes)} remarque(s) (double-clic pour y aller).", "warn")
+            for a in alertes:
+                self.console.ecrire(f"{a.fichier}:{a.ligne}: {'⚠ ' if a.grave else ''}{a.texte}", "warn")
+
+    def _afficher_memoire(self, mem: dict):
+        self.jauges.definir(mem)
+        if "ram" in mem:
+            u, m = mem["ram"]
+            if u / m > SEUIL_RAM:
+                self.console.ecrire(
+                    f"⚠ RAM remplie à {round(100 * u / m)} % : il ne reste que {m - u} octets pour les variables "
+                    "locales. Au-delà de 75 %, la carte peut planter ou se comporter au hasard. Astuce : "
+                    "Serial.print(F(\"texte\")) garde les textes dans la Flash.", "warn")
 
     def televerser(self):
         if self.cli_session:
@@ -1098,8 +1179,9 @@ class FenetrePrincipale(QMainWindow):
                           "autre carte peut échouer, ou faire fonctionner les broches de façon imprévue.")
         nom = self.cb_carte.currentText().split("  (")[0]
         cle = f"{self.projet.chemin}|{fqbn}|{port}"
-        if alerte or cle not in self.checklist_ok:
-            d = DialogueTeleversement(self.projet.nom, fqbn, nom, port, alerte, self)
+        remarques = [f"{a.fichier}, ligne {a.ligne} : {a.texte}" for a in self._alertes_broches(fqbn) if a.grave]
+        if alerte or remarques or cle not in self.checklist_ok:
+            d = DialogueTeleversement(self.projet.nom, fqbn, nom, port, alerte, self, remarques)
             if not d.exec():
                 self.console.ecrire("Téléversement annulé.", "info")
                 return

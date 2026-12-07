@@ -1,5 +1,6 @@
 """Pilotage d'arduino-cli (outil officiel) via QProcess, sans shell."""
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -179,3 +180,21 @@ class ArduinoCli(QObject):
 
     def installer_lib(self, nom: str, fin):
         self.lancer(["lib", "install", nom], fin, delai_ms=self.DELAIS["lib"])
+
+
+def memoire(sortie: str) -> dict:
+    """Occupation mémoire lue dans la sortie de compilation (anglais ou français).
+
+    {"flash": (utilisé, maximum), "ram": (utilisé, maximum)} ; une clé manque si la carte ne la donne pas.
+    """
+    res = {}
+    for ligne in sortie.splitlines():
+        bas = ligne.lower()
+        nombres = [int(n) for n in re.findall(r"\d+", ligne.replace("\u202f", "").replace("\xa0", ""))]
+        if len(nombres) < 3 or not re.search(r"maxim", bas):
+            continue
+        if re.search(r"dynamic|dynamique|global", bas):
+            res["ram"] = (nombres[0], nombres[-1])
+        elif re.search(r"program|programme|stockage|sketch uses|croquis", bas):
+            res["flash"] = (nombres[0], nombres[-1])
+    return {k: v for k, v in res.items() if v[1] > 0}

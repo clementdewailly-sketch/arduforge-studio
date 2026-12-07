@@ -146,7 +146,7 @@ class DialogueParametres(QDialog):
 class DialogueTeleversement(QDialog):
     """Récapitulatif + vérifications avant d'écrire dans la carte."""
 
-    def __init__(self, projet, fqbn, nom_carte, port, alerte="", parent=None):
+    def __init__(self, projet, fqbn, nom_carte, port, alerte="", parent=None, broches=()):
         super().__init__(parent)
         self.setWindowTitle("Confirmer le téléversement")
         v = QVBoxLayout(self)
@@ -156,6 +156,12 @@ class DialogueTeleversement(QDialog):
             a = QLabel(alerte, wordWrap=True)
             a.setStyleSheet("background:#7f1d1d;color:white;padding:8px;border-radius:4px")
             v.addWidget(a)
+        if broches:  # remarques du contrôle des broches qui touchent au matériel
+            b = QLabel("<b>⚠ Contrôle des broches</b><br>" + "<br>".join("• " + html_mod.escape(r) for r in broches),
+                       wordWrap=True, textFormat=Qt.TextFormat.RichText)
+            b.setStyleSheet("background:#78350f;color:white;padding:8px;border-radius:4px")
+            b.setMaximumWidth(560)
+            v.addWidget(b)
         self.cases = [
             QCheckBox("Le câblage est vérifié (pas de court-circuit, polarités respectées)"),
             QCheckBox("Aucune broche n'est reliée à une tension supérieure à celle de la carte (5 V ou 3,3 V)"),
@@ -163,11 +169,13 @@ class DialogueTeleversement(QDialog):
         ]
         if alerte:
             self.cases.append(QCheckBox("Je confirme vouloir téléverser malgré cette différence"))
+        if broches:
+            self.cases.append(QCheckBox("J'ai vérifié ces broches sur mon montage"))
         for c in self.cases:
             v.addWidget(c)
             c.toggled.connect(self._maj)
         self.memoriser = QCheckBox("Même montage : ne plus demander pour ce projet jusqu'à la fermeture")
-        if not alerte:
+        if not alerte and not broches:
             v.addWidget(self.memoriser)
         self.boutons = _boutons(self)
         self.boutons.button(QDialogButtonBox.StandardButton.Ok).setText("Téléverser")
