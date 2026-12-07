@@ -25,8 +25,10 @@ from .completion import couleurs_symboles
 from .explorer import BADGES, EXT_H, EXT_SRC, fichier_associe, role, stats
 from .project import ErreurProjet, Projet, lister_projets, nom_valide
 from .surlignage import lignes_html
+from . import app_iphone
 
 PORT = 8765
+PORT_HTTPS = 8766  # app hors ligne (certificat local bridé au réseau local, voir ca_locale)
 
 
 def ip_locale() -> str:
@@ -118,6 +120,15 @@ border:1px solid var(--bordure);border-radius:12px;padding:11px 8px;font-size:14
 """
 
 
+def CSS_APP(th: dict) -> str:
+    css = CSS
+    for cle in sorted(th, key=len, reverse=True):  # couleurs validées #rrggbb par theme.nettoyer
+        if isinstance(th[cle], str) and th[cle].startswith("#"):
+            css = css.replace(f"${cle}", th[cle])
+    return css
+
+
+
 class ServeurPartage:
     def __init__(self, racine_fn, jeton: str, port=PORT):
         self.racine_fn = racine_fn
@@ -126,6 +137,8 @@ class ServeurPartage:
         self.theme: dict = {}
         self._icones: dict[int, bytes] = {}
         self._serveur = None
+        self._serveur_https = None
+        self.erreur_https = ""
 
     @property
     def actif(self):
@@ -134,6 +147,14 @@ class ServeurPartage:
     def url(self, par_nom=False):
         hote = nom_reseau() if par_nom else ip_locale()
         return f"http://{hote}:{self.port}/?t={self.jeton}"
+
+    def url_installer(self, par_nom=False):
+        hote = nom_reseau() if par_nom else ip_locale()
+        return f"http://{hote}:{self.port}/installer?t={self.jeton}"
+
+    def url_app(self, par_nom=False):
+        hote = nom_reseau() if par_nom else ip_locale()
+        return f"https://{hote}:{PORT_HTTPS}/app/?t={self.jeton}"
 
     def definir_theme(self, t):
         """À appeler depuis l'interface (les icônes sont dessinées avec Qt dans ce fil)."""
@@ -156,7 +177,8 @@ class ServeurPartage:
             def log_message(self, *a):
                 pass
 
-            def _envoyer(self, code, data, type_="text/html; charset=utf-8", cache="no-store", fichier=None):
+            def _envoyer(self, code, data, type_="text/html; charset=utf-8", cache="no-store", fichier=None,
+                         csp="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; manifest-src 'self'"):
                 if isinstance(data, str):
                     data = data.encode("utf-8")
                 self.send_response(code)
@@ -167,8 +189,9 @@ class ServeurPartage:
                 self.send_header("Cache-Control", cache)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("Content-Security-Policy",
-                                 "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; manifest-src 'self'")
+                self.send_header("Content-Security-Policy", csp)
+                if getattr(self.server, "https", False):
+                    self.send_header("Strict-Transport-Security", "max-age=31536000")
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -177,12 +200,36 @@ class ServeurPartage:
                 if u.path in ("/icone-180.png", "/icone-512.png"):  # icônes publiques, sans données
                     return self._envoyer(200, partage._icones.get(int(u.path[7:10]), b""), "image/png",
                                          "max-age=86400")
+                https = getattr(self.server, "https", False)
+                csp_app = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
+                           "connect-src 'self'; manifest-src 'self'; worker-src 'self'")
+                # coquille de l'app hors ligne : publique (aucune donnée), les données exigent le jeton
+                if https and u.path in ("/app/", "/app/index.html"):
+                    t = parse_qs(u.query).get("t", [""])[0]
+                    return self._envoyer(200, app_iphone.page(CSS_APP(partage.theme), partage.theme, t if
+                                         partage.jeton and secrets.compare_digest(t, partage.jeton) else ""),
+                                         csp=csp_app)
+                if https and u.path == "/app/app.js":
+                    return self._envoyer(200, app_iphone.APP_JS, "text/javascript; charset=utf-8", csp=csp_app)
+                if https and u.path == "/app/sw.js":
+                    return self._envoyer(200, app_iphone.service_worker(), "text/javascript; charset=utf-8",
+                                         csp=csp_app)
                 t = parse_qs(u.query).get("t", [""])[0]
                 if not partage.jeton or not secrets.compare_digest(t, partage.jeton):
                     return self._envoyer(403, partage._page("Accès refusé",
                                          "<div class=vide>Lien invalide ou révoqué.<br>Rescanne le QR code "
                                          "depuis Cuivre Studio.</div>", "", ""))
                 try:
+                    if https and u.path == "/app/manifest.webmanifest":
+                        return self._envoyer(200, app_iphone.manifest(t, partage.theme), "application/manifest+json")
+                    if https and u.path == "/api/donnees":
+                        donnees = json.dumps(app_iphone.donnees(partage.racine_fn(), partage.theme), ensure_ascii=False)
+                        return self._envoyer(200, donnees, "application/json; charset=utf-8", csp=csp_app)
+                    if not https and u.path == "/installer":
+                        return self._envoyer(200, partage._installer(t, self.headers.get("Host", "")))
+                    if not https and u.path == "/profil.mobileconfig":
+                        return self._envoyer(200, partage._profil, "application/x-apple-aspen-config",
+                                             fichier="Cuivre-Studio.mobileconfig")
                     if u.path == "/manifest.webmanifest":
                         return self._envoyer(200, partage._manifest(), "application/manifest+json")
                     params = parse_qs(u.query)
@@ -195,12 +242,80 @@ class ServeurPartage:
 
         self._serveur = ThreadingHTTPServer(("0.0.0.0", self.port), Gestion)
         threading.Thread(target=self._serveur.serve_forever, daemon=True).start()
+        self._demarrer_https(Gestion)
+
+    def _demarrer_https(self, Gestion):
+        """App hors ligne : HTTPS avec un certificat signé par l'autorité locale bridée du PC."""
+        import ssl
+        import tempfile
+        from . import ca_locale
+        self._profil = b""
+        try:
+            ca_cert, ca_cle = ca_locale.autorite()
+            self._profil = ca_locale.profil_ios(ca_cert)
+            self.empreinte_ca = ca_locale.empreinte(ca_cert)
+            cert_pem, cle_pem = ca_locale.certificat_serveur(ca_cert, ca_cle)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            with tempfile.TemporaryDirectory() as d:  # ssl ne lit que des fichiers : effacés aussitôt
+                (Path(d) / "c.pem").write_bytes(cert_pem)
+                (Path(d) / "k.pem").write_bytes(cle_pem)
+                ctx.load_cert_chain(str(Path(d) / "c.pem"), str(Path(d) / "k.pem"))
+            class GestionHttps(Gestion):
+                def setup(self):  # poignée de main TLS dans le fil de la requête, pas dans celui qui accepte
+                    self.request.settimeout(15)
+                    self.request.do_handshake()
+                    super().setup()
+
+            srv = ThreadingHTTPServer(("0.0.0.0", PORT_HTTPS), GestionHttps, bind_and_activate=False)
+            srv.https = True
+            srv.handle_error = lambda *a: None  # poignée de main ratée (ex. certificat pas encore installé)
+            srv.server_bind()
+            srv.server_activate()
+            srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+            self._serveur_https = srv
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.erreur_https = ""
+        except Exception as e:  # l'app en ligne (HTTP) reste disponible
+            self._serveur_https = None
+            self.erreur_https = str(e) or e.__class__.__name__
 
     def arreter(self):
+        if self._serveur_https:
+            self._serveur_https.shutdown()
+            self._serveur_https.server_close()
+            self._serveur_https = None
         if self._serveur:
             self._serveur.shutdown()
             self._serveur.server_close()
             self._serveur = None
+
+    def _installer(self, t, hote_http=""):
+        """Page (HTTP) qui guide l'installation de l'app hors ligne sur l'iPhone."""
+        hote = hote_http.rsplit(":", 1)[0] if hote_http else ip_locale()
+        q = f"?t={t}"
+        if not self._serveur_https:
+            corps = (f"<div class=info>L'app hors ligne n'est pas disponible sur ce PC "
+                     f"({html.escape(self.erreur_https or 'certificat indisponible')}).<br>"
+                     f"L'app en ligne reste utilisable.</div>")
+            return self._page("App hors ligne", corps, "/" + q, t)
+        app = f"https://{hote}:{PORT_HTTPS}/app/?t={t}"
+        corps = f"""<div class=grand>App hors ligne</div>
+<div class=info>Tes projets restent lisibles sur l'iPhone même PC éteint, jusqu'à la prochaine actualisation.
+Il faut installer une fois le certificat de ce PC : il ne vaut que pour les adresses de ton réseau local,
+il ne peut pas servir à lire tes autres sites, et tu peux le retirer à tout moment.</div>
+<div class=section>1 · Installer le certificat</div>
+<div class=actions><a class="action large" href="/profil.mobileconfig{q}">⤓ Télécharger le profil</a></div>
+<div class=info>Puis : <b>Réglages</b> → <b>Profil téléchargé</b> → <b>Installer</b>.<br>
+Ensuite : <b>Réglages</b> → <b>Général</b> → <b>Informations</b> → <b>Réglages des certificats</b> →
+active <b>Cuivre Studio</b>.<br><br>Empreinte à vérifier dans les détails du certificat (SHA-256) :<br>
+<b>{html.escape(getattr(self, 'empreinte_ca', ''))}</b></div>
+<div class=section>2 · Ouvrir l'app</div>
+<div class=actions><a class="action large" href="{html.escape(app, quote=True)}">Ouvrir l'app hors ligne</a></div>
+<div class=info>Dans Safari : <b>Partager</b> → <b>Sur l'écran d'accueil</b>. L'icône Cuivre garde ensuite tes
+projets sur le téléphone ; touche ↻ pour les actualiser quand le PC est allumé.</div>
+<div class=aide>Pour retirer le certificat : Réglages → Général → VPN et gestion de l'appareil.</div>"""
+        return self._page("App hors ligne", corps, "/" + q, t)
 
     # --- gabarit -----------------------------------------------------------
     def _manifest(self):
@@ -309,7 +424,9 @@ class ServeurPartage:
                 f'<a class=ligne href="/m/{quote(mo.nom)}{q}"><div><div class=nom>{html.escape(mo.nom)} &nbsp;{badges}</div>'
                 f'<div class=role>{html.escape(mo.meta.get("description", "")) or "Module de ta bibliothèque"}</div>'
                 f'</div><span class=chevron>›</span></a>')
-        corps = (f"<div class=grand>Mes projets</div>"
+        hors = ('<div class=actions><a class="action large" href="/installer' + q + '">⤓ Lire mes projets hors ligne'
+                '</a></div>' if self._serveur_https else "")
+        corps = (hors + f"<div class=grand>Mes projets</div>"
                  + ("".join(cartes) or "<div class=vide>Aucun projet pour l'instant.</div>")
                  + f'<div class=section><span>Ma bibliothèque de modules</span><span>{len(modules)}</span></div>'
                  + (f'<div class=groupe>{"".join(modules)}</div>' if modules

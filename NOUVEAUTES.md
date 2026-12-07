@@ -1,3 +1,14 @@
+## Nouveautés de la 1.7.0
+
+- **App iPhone hors ligne** : tes projets et modules restent lisibles sur l'iPhone **même PC éteint**, jusqu'à
+  la prochaine actualisation (↻ quand le PC est allumé). Sans abonnement ni compte.
+  - Installation guidée par le QR code (Outils > App iPhone) : un certificat de ce PC à installer une fois,
+    puis « Sur l'écran d'accueil ».
+  - Le certificat est **bridé au réseau local** (10.x, 172.16-31.x, 192.168.x, Tailscale, noms en .local) : il
+    ne peut pas servir à lire tes autres sites. Sa clé reste dans le coffre de Windows. Retirable à tout moment.
+  - Code coloré, recherche, partage et copie d'un fichier ; état « À jour » ou « Hors ligne · copie du … ».
+  - Toujours en lecture seule : rien ne peut être modifié ni téléversé depuis l'iPhone.
+
 ## Nouveautés de la 1.6.0
 
 - **Sessions à plusieurs** (bouton 👥 Session, Ctrl+Maj+S) : ton PC héberge le projet, les autres le rejoignent

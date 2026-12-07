@@ -662,7 +662,7 @@ class DialogueIphone(QDialog):
         self.lien = QLabel(objectName="discret", wordWrap=True,
                            textInteractionFlags=Qt.TextInteractionFlag.TextSelectableByMouse)
         b_copier = QPushButton("Copier le lien")
-        b_copier.clicked.connect(lambda: QApplication.clipboard().setText(self.partage.url(self.par_nom.isChecked())))
+        b_copier.clicked.connect(lambda: QApplication.clipboard().setText(self._url()))
         b_revoquer = QPushButton("Nouveau lien (révoque l'ancien)")
         b_revoquer.clicked.connect(self._revoquer)
 
@@ -670,14 +670,15 @@ class DialogueIphone(QDialog):
             "<b>Installer l'app (une seule fois)</b><ol style='margin-left:-20px'>"
             "<li>iPhone sur le même Wi-Fi que ce PC</li>"
             "<li>Scanne le QR code avec l'appareil photo, ouvre dans <b>Safari</b></li>"
-            "<li>Touche <b>Partager</b> (carré avec flèche) → <b>Sur l'écran d'accueil</b> → Ajouter</li></ol>"
-            "L'icône <b>Cuivre</b> ouvre ensuite tes projets en plein écran, en un clic.", wordWrap=True)
+            "<li>Suis la page : installe le certificat de ce PC, puis ouvre l'app et touche <b>Partager</b> → "
+            "<b>Sur l'écran d'accueil</b></li></ol>"
+            "L'icône <b>Cuivre</b> garde tes projets sur l'iPhone : ils restent lisibles <b>PC éteint</b>, "
+            "jusqu'à la prochaine actualisation (↻ quand le PC est allumé).", wordWrap=True)
         conseils = QLabel(
-            "• L'app lit les projets en direct : ce PC doit être allumé, avec Cuivre Studio ouvert.<br>"
+            "• Le certificat ne vaut que pour les adresses de ton réseau local : il ne peut pas servir à lire "
+            "tes autres sites. Sa clé reste sur ce PC.<br>"
             "• Pour que l'icône marche toujours, réserve une IP fixe à ce PC dans ta box "
             "(ou coche l'option .local).<br>"
-            "• Hors de chez toi : installe Tailscale (gratuit) sur le PC et l'iPhone, puis utilise "
-            "l'adresse Tailscale du PC.<br>"
             "• Lecture seule : rien ne peut être modifié ni téléversé depuis l'iPhone.",
             objectName="discret", wordWrap=True)
 
@@ -718,7 +719,7 @@ class DialogueIphone(QDialog):
         self.etat.setText(f"<b style='color:{t['succes'] if actif else t['texte2']}'>"
                           f"{'● App iPhone active' if actif else '○ App iPhone désactivée'}</b>")
         self.b_activer.setText("Désactiver" if actif else "Activer")
-        url = self.partage.url(self.par_nom.isChecked())
+        url = self._url()
         pm = qr_pixmap(url) if actif else None
         if pm:
             self.qr.setPixmap(pm)
@@ -726,6 +727,9 @@ class DialogueIphone(QDialog):
             self.qr.setText("Active l'app pour afficher le QR code" if not actif
                             else "Module qrcode manquant :\npip install qrcode")
         self.lien.setText(url if actif else "")
+
+    def _url(self):
+        return self.partage.url_installer(self.par_nom.isChecked())
 
     def _basculer(self):
         self.activer_fn(not self.partage.actif)

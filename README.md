@@ -183,3 +183,16 @@ Bouton **👥 Session** (Ctrl+Maj+S) :
   avec avertissement. Windows peut demander d'autoriser l'appli sur le réseau : accepte pour les réseaux privés.
 - Sécurité : TLS, code jamais transmis (preuve HMAC liée au certificat), droits vérifiés par l'hôte, noms de
   fichiers reçus contrôlés, sauvegarde du projet avant l'ouverture de la session.
+
+## App iPhone hors ligne
+
+Outils > App iPhone → scanne le QR code avec l'iPhone (même Wi-Fi) et suis la page :
+
+1. **Télécharger le profil** → Réglages → Profil téléchargé → Installer, puis Réglages → Général → Informations →
+   Réglages des certificats → activer *Cuivre Studio* (compare l'empreinte affichée sur la page).
+2. **Ouvrir l'app hors ligne** → Partager → Sur l'écran d'accueil.
+
+L'icône garde une copie des projets sur l'iPhone (lisible PC éteint) ; ↻ l'actualise quand le PC est joignable.
+Le certificat ne vaut que pour les adresses de réseau local (contrainte de noms critique) ; il se retire dans
+Réglages → Général → VPN et gestion de l'appareil. Garde une IP fixe au PC (ou l'option .local) : l'adresse
+fait partie de l'identité de l'app.
