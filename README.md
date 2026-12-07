@@ -170,3 +170,16 @@ MonProjet/
 - **F11** (Affichage > Plein écran) : tout l'écran pour le code, la disposition des panneaux est conservée.
 - Après chaque mise à jour, une fenêtre présente les nouveautés (aussi dans Aide > Nouveautés).
 - Premier lancement : fenêtre de bienvenue qui vérifie arduino-cli et propose de l'installer (winget).
+
+## Sessions à plusieurs
+
+Bouton **👥 Session** (Ctrl+Maj+S) :
+
+- **Ouvrir une session** : ton PC héberge le projet. Donne le code (`XXXX-XXXX-XXXX`) aux invités ; accepte
+  chaque arrivée ; règle les droits (✎ modifier, 💬 chat, ⤓ copie à la fin) ; « Retirer » pour exclure.
+- **Rejoindre** : choisis la session trouvée sur ton réseau, entre le code et ton prénom.
+- Édition simultanée (curseurs colorés), chat, « Annuler » limité à tes propres modifications.
+- Portée : réseau local par défaut ; réseaux privés / VPN (Tailscale…) ou Internet (port à rediriger sur la box)
+  avec avertissement. Windows peut demander d'autoriser l'appli sur le réseau : accepte pour les réseaux privés.
+- Sécurité : TLS, code jamais transmis (preuve HMAC liée au certificat), droits vérifiés par l'hôte, noms de
+  fichiers reçus contrôlés, sauvegarde du projet avant l'ouverture de la session.

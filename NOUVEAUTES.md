@@ -1,3 +1,18 @@
+## Nouveautés de la 1.6.0
+
+- **Sessions à plusieurs** (bouton 👥 Session, Ctrl+Maj+S) : ton PC héberge le projet, les autres le rejoignent
+  avec un code de session. Aucun compte et aucun service en ligne : les fichiers restent chez toi.
+  - **Édition simultanée** du même fichier, sans conflit, avec le curseur et le prénom de chacun ; « Annuler »
+    n'annule que tes propres modifications.
+  - **Chat** intégré au panneau Session.
+  - **L'hôte décide** : il accepte chaque arrivée, règle les droits de chacun (modifier, chat, copie à la fin),
+    peut retirer quelqu'un ou supprimer un message.
+  - **À la fin**, l'hôte garde (ou non) les modifications ; ceux qu'il autorise reçoivent une copie du projet.
+  - **Sécurité** : connexion chiffrée, code jamais envoyé sur le réseau, réseau local uniquement par défaut.
+    Ouverture possible aux réseaux privés / VPN ou à Internet, avec un avertissement clair.
+  - Pendant une session, un invité peut vérifier le code mais pas le téléverser sur sa carte : il récupère
+    d'abord une copie stable.
+
 ## Nouveautés de la 1.5.0
 
 - **ArduForge Studio devient Cuivre Studio**, avec un nouveau logo (une piste de circuit en cuivre). Tes projets,

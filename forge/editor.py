@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QRect, QTimer, QRegularExpression, QSize, Qt, Signal
-from PySide6.QtGui import (QColor, QTextDocument, QFont, QFontDatabase, QPainter, QSyntaxHighlighter,
+from PySide6.QtGui import (QColor, QKeySequence, QTextDocument, QFont, QFontDatabase, QPainter, QSyntaxHighlighter,
                            QTextCharFormat, QTextCursor, QTextFormat)
 from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
 
@@ -316,7 +316,20 @@ class EditeurCode(QPlainTextEdit):
         self.setExtraSelections(selections)
 
     # --- saisie -----------------------------------------------------------
+    liaison = None  # session à plusieurs : document partagé (voir session.LiaisonEditeur)
+    curseurs_distants: dict = {}
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.curseurs_distants:
+            from .session import dessiner_curseurs
+            dessiner_curseurs(self)
+
     def keyPressEvent(self, e):
+        if self.liaison is not None and (e.matches(QKeySequence.StandardKey.Undo)
+                                         or e.matches(QKeySequence.StandardKey.Redo)):
+            self.liaison.annuler(refaire=e.matches(QKeySequence.StandardKey.Redo))  # seulement mes modifications
+            return
         popup = self.completer.popup()
         if popup.isVisible():  # touches de la liste déroulante (si elle ne les a pas déjà prises)
             if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):

@@ -1,5 +1,6 @@
 """Fenêtre principale : panneaux déplaçables, éditeur à onglets, compilation et téléversement."""
 import datetime
+import html
 import json
 import re
 import sys
@@ -14,7 +15,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget,
                                QPushButton, QToolBar, QVBoxLayout, QWidget)
 
 from . import NOM, __version__, animations, theme
-from . import dialogs
+from . import dialogs, session
+from . import session_ui as SessionUI
+from .session import LiaisonEditeur
+from .session_ui import PanneauSession
 from . import mise_a_jour as maj
 from . import bibliotheque as biblio
 from .accueil import Accueil
@@ -232,8 +236,27 @@ class FenetrePrincipale(QMainWindow):
         self.assistant.configurer.connect(self.parametres)
         self.d_assistant = self._dock("Assistant Claude", "assistant", self.assistant,
                                       Qt.DockWidgetArea.RightDockWidgetArea)
+        # session à plusieurs : panneau dédié, rangé avec les notes et l'assistant
+        self.srv_session = None
+        self.cli_session = None
+        self._projet_avant_session = None
+        self.panneau_session = PanneauSession(lambda: theme.get(self.r.value("theme")))
+        p = self.panneau_session
+        p.ouvrir.connect(self.ouvrir_session)
+        p.rejoindre.connect(self.rejoindre_session)
+        p.fermer.connect(self.fermer_session)
+        p.envoyer.connect(lambda t: (self.srv_session or self.cli_session).envoyer_chat(t))
+        p.portee_changee.connect(lambda c: (self.srv_session.definir_portee(c), p.definir_portee_actuelle(c)))
+        p.accepter.connect(lambda i: self.srv_session.accepter(i, self._droits_session))
+        p.refuser.connect(lambda i: self.srv_session.refuser(i))
+        p.exclure.connect(lambda i: self.srv_session.exclure(i))
+        p.droits.connect(lambda i, d: self.srv_session.definir_droits(i, d))
+        p.supprimer.connect(lambda mid: self.srv_session.supprimer_message(mid))
+        self.d_session = self._dock("Session", "session", p, Qt.DockWidgetArea.RightDockWidgetArea)
         self.splitDockWidget(self.d_carte, self.d_notes, Qt.Orientation.Vertical)
         self.tabifyDockWidget(self.d_notes, self.d_assistant)
+        self.tabifyDockWidget(self.d_assistant, self.d_session)
+        self.d_assistant.raise_()
         self.resizeDocks([self.d_projets, self.d_carte], [300, 380], Qt.Orientation.Horizontal)
         self.resizeDocks([self.d_carte, self.d_notes], [280, 600], Qt.Orientation.Vertical)
         self.resizeDocks([self.d_sortie], [190], Qt.Orientation.Vertical)
@@ -298,6 +321,7 @@ class FenetrePrincipale(QMainWindow):
         self.a_assistant = self._action("Assistant Claude", self.montrer_assistant, "Ctrl+L", m)
         self.a_raccourcis = self._action("Raccourcis de code", self.montrer_raccourcis, "Ctrl+J", m)
         self.a_montage = self._action("Aide au montage…", self.aide_montage, "Ctrl+M", m)
+        self.a_session = self._action("Session à plusieurs", self.montrer_session, "Ctrl+Shift+S", m)
         self._action("App iPhone…", self.app_iphone, None, m)
         self._action("Paramètres…", self.parametres, "Ctrl+,", m)
         aide = next(a for a in mb.actions() if a.text() == "&Aide")
@@ -316,12 +340,13 @@ class FenetrePrincipale(QMainWindow):
         tb.addAction(self.d_moniteur.toggleViewAction())
         tb.addAction(self.a_raccourcis)
         tb.addAction(self.a_montage)
+        tb.addAction(self.a_session)
         tb.addAction(self.a_assistant)
         icones = {self.a_accueil: "⌂  Accueil", self.a_verifier: "✓   Vérifier", self.a_televerser: "↑   Téléverser",
                   self.a_arreter: "■   Arrêter", self.a_nouveau: "＋  Projet",
                   self.a_entete: "＋  Module", self.a_enreg: "Enregistrer",
                   self.a_assistant: "✦  Assistant", self.a_raccourcis: "{ }  Raccourcis",
-                  self.a_montage: "⚡  Montage"}
+                  self.a_montage: "⚡  Montage", self.a_session: "👥  Session"}
         for action, texte in icones.items():
             action.setIconText(texte)
         tb.widgetForAction(self.a_televerser).setObjectName("primaire")
@@ -638,6 +663,12 @@ class FenetrePrincipale(QMainWindow):
                                if d.inclure.isChecked() and entete else ""), "ok")
 
     def ouvrir_projet(self, chemin: Path, ouvrir_principal=True):
+        if (self.srv_session or self.cli_session) and not getattr(self, "_changement_session", False) \
+                and not (self.projet and self.projet.chemin == Path(chemin).resolve()):
+            QMessageBox.information(self, "Session en cours", "Une session à plusieurs est ouverte sur ce projet : "
+                                    "ferme-la (ou quitte-la) avant d'ouvrir un autre projet.")
+            self.rafraichir_projets()
+            return
         if self.projet and self.projet.chemin == Path(chemin).resolve():
             if ouvrir_principal:
                 self.ouvrir_fichier(self.projet.fichier_principal)
@@ -675,7 +706,7 @@ class FenetrePrincipale(QMainWindow):
         self.ouvrir_projet(p.chemin)
 
     def nouvel_entete(self):
-        if not self._projet_requis():
+        if not self._projet_requis() or self._bloque_membre("créer un module"):
             return
         d = DialogueNom("Nouvel en-tête", "Nom (sans .h) :", self, entete=True)
         if not d.exec():
@@ -687,6 +718,7 @@ class FenetrePrincipale(QMainWindow):
             QMessageBox.warning(self, "Nouvel en-tête", str(e))
             return
         self.rafraichir_projets()
+        self._partager_nouveaux(crees)
         for f in crees:
             self.ouvrir_fichier(f)
         inc = f'src/{crees[0].name}' if d.dans_src.isChecked() else crees[0].name
@@ -694,7 +726,7 @@ class FenetrePrincipale(QMainWindow):
                             "info")
 
     def nouveau_fichier(self):
-        if not self._projet_requis():
+        if not self._projet_requis() or self._bloque_membre("créer un fichier"):
             return
         nom, ok = QInputDialog.getText(self, "Nouveau fichier", "Nom (ex : config.h, moteur.cpp) :")
         if not ok or not nom.strip():
@@ -705,9 +737,12 @@ class FenetrePrincipale(QMainWindow):
             QMessageBox.warning(self, "Nouveau fichier", str(e))
             return
         self.rafraichir_projets()
+        self._partager_nouveaux([f])
         self.ouvrir_fichier(f)
 
     def supprimer_fichier(self, chemin: Path):
+        if self._bloque_membre("supprimer un fichier") or self._bloque_hote("supprimer un fichier"):
+            return
         if QMessageBox.question(self, "Supprimer", f"Déplacer {chemin.name} dans la corbeille du projet ?\n"
                                 "(récupérable dans le dossier .corbeille)") != QMessageBox.StandardButton.Yes:
             return
@@ -762,6 +797,7 @@ class FenetrePrincipale(QMainWindow):
         ed.fichiers_fn = self._fichiers_projet
         ed.aller_definition.connect(lambda f, n: (self.ouvrir_fichier(Path(f)) or ed).aller_ligne(n))
         ed.demande.connect(lambda consigne, extrait: (self.montrer_assistant(), self.assistant.demander(consigne, extrait)))
+        self._lier_session(ed)
         self.onglets.setCurrentIndex(i)
         self.montrer_editeur()
         return ed
@@ -1018,6 +1054,13 @@ class FenetrePrincipale(QMainWindow):
         self.cli.compiler(self.projet.chemin, fqbn, self.projet.dossier_build, fin)
 
     def televerser(self):
+        if self.cli_session:
+            QMessageBox.information(self, "Session en cours",
+                                    "Tu travailles sur le projet de l'hôte : il n'est pas envoyé sur ta carte pendant la "
+                                    "session (il peut changer à tout moment). « Vérifier » reste disponible.\n\n"
+                                    "Si l'hôte t'autorise à récupérer une copie, tu l'obtiendras à la fin de la session "
+                                    "et tu pourras la téléverser en toute sécurité.")
+            return
         fqbn = self._pret()
         if not fqbn:
             return
@@ -1130,6 +1173,258 @@ class FenetrePrincipale(QMainWindow):
     # ======================================================================
     # Assistant
     # ======================================================================
+    # --- sessions à plusieurs ------------------------------------------------------
+    def montrer_session(self):
+        self.d_session.show()
+        self.d_session.raise_()
+
+    def _bloque_membre(self, quoi) -> bool:
+        if self.cli_session:
+            QMessageBox.information(self, "Session", f"Pendant une session, seul l'hôte peut {quoi}.")
+            return True
+        return False
+
+    def _bloque_hote(self, quoi) -> bool:
+        if self.srv_session:
+            QMessageBox.information(self, "Session", f"Ferme d'abord la session pour {quoi}.")
+            return True
+        return False
+
+    def _rel(self, chemin: Path) -> str | None:
+        try:
+            return Path(chemin).resolve().relative_to(self.projet.chemin).as_posix()
+        except (ValueError, AttributeError):
+            return None
+
+    def _lier_session(self, ed):
+        rel = self._rel(ed.chemin)
+        if self.srv_session and rel in self.srv_session.docs:
+            LiaisonEditeur(ed, rel, self.srv_session.docs[rel], self.srv_session.maj_locale,
+                           self.srv_session.curseur_local)
+        elif self.cli_session and rel in self.cli_session.docs:
+            LiaisonEditeur(ed, rel, self.cli_session.docs[rel], self.cli_session.maj_locale,
+                           self.cli_session.curseur_local, not self.cli_session.droits.get("modifier"))
+
+    def _partager_nouveaux(self, fichiers):
+        if self.srv_session:
+            for f in fichiers:
+                rel = self._rel(f)
+                if rel and session.nom_sur(rel):
+                    self.srv_session.ajouter_fichier(rel, Path(f).read_text(encoding="utf-8", errors="replace"))
+
+    def _curseur_distant(self, membre, f, octets, nom, couleur):
+        for ed in self._editeurs():
+            if getattr(ed, "liaison", None) and ed.liaison.nom == f:
+                ed.liaison.curseur_distant(membre, nom, couleur, octets if octets >= 0 else None)
+            elif getattr(ed, "liaison", None) and octets >= 0:
+                ed.liaison.curseur_distant(membre, nom, couleur, None)  # il est passé sur un autre fichier
+
+    def ouvrir_session(self):
+        if not self._projet_requis() or self.srv_session or self.cli_session:
+            return
+        if not self.tout_enregistrer():
+            return
+        d = SessionUI.DialogueOuvrir(self.r, self.projet.nom, self)
+        if not d.exec():
+            return
+        self._droits_session = d.droits()
+        fichiers = {}
+        for f in self.projet.fichiers():
+            rel = self._rel(f)
+            if rel and session.nom_sur(rel):
+                fichiers[rel] = f.read_text(encoding="utf-8", errors="replace")
+        try:
+            self.projet.sauvegarder()  # point de retour avant que d'autres modifient le projet
+        except OSError:
+            pass
+        srv = session.ServeurSession(self.projet.nom, fichiers, self.r.value("pseudo"), d.portee.currentData(),
+                                     d.port.value(), self)
+        if not srv.demarrer():
+            QMessageBox.warning(self, "Session", "Impossible d'ouvrir la session (port déjà utilisé ?).")
+            return
+        self.srv_session = srv
+        p = self.panneau_session
+        srv.demande.connect(lambda i, n, a: (self.montrer_session(), self.toast.montrer(f"{n} veut rejoindre la session",
+                                                                                         3000)))
+        srv.membres_changes.connect(lambda: p.maj_membres(srv.membres()))
+        srv.chat.connect(p.ajouter_message)
+        srv.chat_supprime.connect(p.retirer_message)
+        srv.journal.connect(p.message_systeme)
+        noms = lambda m: next(((c.nom, c.couleur) for c in srv.connexions.values() if c.id == m), ("?", "#888"))
+        srv.curseur.connect(lambda m, f, o: self._curseur_distant(m, f, o, *noms(m)))
+        for ed in self._editeurs():
+            self._lier_session(ed)
+        adresses = ", ".join(f"{a}:{srv.port}" for a in session.mes_adresses()) or f"port {srv.port}"
+        p.definir_portee_actuelle(srv.portee)
+        p.montrer("hote", f"<b>Session ouverte</b> · {html.escape(self.projet.nom)}", srv.code,
+                  f"Adresse : {adresses}<br>Donne le code aux personnes invitées.", srv.portee)
+        p.maj_membres(srv.membres())
+        p.message_systeme("Session ouverte. Windows peut demander d'autoriser Cuivre Studio sur le réseau : "
+                          "accepte pour les réseaux privés.")
+        self.montrer_session()
+
+    def rejoindre_session(self):
+        if self.srv_session or self.cli_session:
+            return
+        d = SessionUI.DialogueRejoindre(self.r, self)
+        if not d.exec():
+            return
+        adresse, port = d.cible()
+        cli = session.ClientSession(self)
+        self.cli_session = cli
+        p = self.panneau_session
+        p.montrer("membre", "<b>Connexion…</b>")
+        cli.etat.connect(lambda t: p.titre.setText(f"<b>{html.escape(t)}</b>"))
+        cli.bienvenue.connect(self._session_bienvenue)
+        cli.membres_changes.connect(p.maj_membres)
+        cli.chat.connect(p.ajouter_message)
+        cli.chat_supprime.connect(p.retirer_message)
+        cli.erreur.connect(lambda t: (p.message_systeme(t), self.toast.montrer(t, 2600)))
+        cli.droits_changes.connect(self._session_droits)
+        cli.fichier_ajoute.connect(self._session_fichier_ajoute)
+        cli.termine.connect(self._session_terminee)
+        self._membres_vus = {}
+        cli.membres_changes.connect(lambda l: self._membres_vus.update({m["id"]: (m["nom"], m["couleur"]) for m in l}))
+        cli.curseur.connect(lambda m, f, o: self._curseur_distant(m, f, o, *self._membres_vus.get(m, ("?", "#888"))))
+        self.montrer_session()
+        cli.connecter(adresse, port, d.code.text(), self.r.value("pseudo"))
+
+    def _session_bienvenue(self, msg):
+        import tempfile
+        cli = self.cli_session
+        self._nom_session = "".join(c for c in str(msg.get("projet", "Session")) if c.isalnum() or c in " _-")[:40] \
+            or "Session"
+        dossier = Path(tempfile.mkdtemp(prefix="cuivre_session_")) / self._nom_session
+        principal = None
+        for rel, doc in cli.docs.items():
+            f = dossier / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(doc.contenu(), encoding="utf-8")
+            if f.suffix == ".ino" and "/" not in rel:
+                principal = principal or f
+        if principal and principal.stem != dossier.name:  # un croquis doit porter le nom de son dossier
+            dossier = principal.parent
+        self._projet_avant_session = self.projet.chemin if self.projet else None
+        self._changement_session = True
+        try:
+            if not self._fermer_tous_onglets():
+                return cli.quitter()
+            self.ouvrir_projet(dossier)
+        finally:
+            self._changement_session = False
+        hote = html.escape(str(msg.get("hote", "")))
+        self.panneau_session.montrer("membre", f"<b>Session de {hote}</b> · {html.escape(str(msg.get('projet', '')))}"
+                                     f"<br><span>{'Tu peux modifier le code.' if cli.droits.get('modifier') else 'Lecture seule.'}"
+                                     "</span>")
+        for m in msg.get("chat", []):
+            self.panneau_session.ajouter_message(m)
+        self.toast.montrer(f"Tu as rejoint la session de {msg.get('hote', '')}", 2600)
+
+    def _session_droits(self, droits):
+        for ed in self._editeurs():
+            if getattr(ed, "liaison", None):
+                ed.setReadOnly(not droits.get("modifier"))
+        self.panneau_session.message_systeme("L'hôte a changé tes droits : " + (
+            "tu peux modifier le code." if droits.get("modifier") else "lecture seule.") + (
+            "" if droits.get("chat") else " Chat désactivé."))
+
+    def _session_fichier_ajoute(self, rel):
+        if self.projet:
+            f = self.projet.chemin / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(self.cli_session.docs[rel].contenu(), encoding="utf-8")
+            self.rafraichir_projets()
+            self.panneau_session.message_systeme(f"Nouveau fichier partagé : {rel}")
+
+    def _session_terminee(self, raison, copie):
+        cli, self.cli_session = self.cli_session, None
+        for ed in self._editeurs():
+            if getattr(ed, "liaison", None):
+                ed.liaison.detacher()
+                ed.document().setModified(False)
+        self.panneau_session.montrer("")
+        texte = raison
+        cible = self._projet_avant_session
+        if copie:
+            racine = Path(self.r.value("racine"))
+            nom = f"{getattr(self, '_nom_session', 'Session').replace(' ', '_')}_session_{datetime.datetime.now():%d-%m_%Hh%M}"
+            dossier = racine / nom
+            try:
+                for rel, contenu in copie.items():
+                    f = dossier / rel
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(contenu, encoding="utf-8")
+                principal = next((dossier / r for r in copie if r.endswith(".ino") and "/" not in r), None)
+                if principal and principal.stem != dossier.name:
+                    principal.rename(dossier / f"{dossier.name}.ino")
+                cible = dossier
+                texte += f"\n\nUne copie du projet a été enregistrée dans tes projets : « {nom} »."
+            except OSError as e:
+                texte += f"\n\nLa copie n'a pas pu être enregistrée : {e}"
+        self._changement_session = True
+        try:
+            self._fermer_tous_onglets_sans_question()
+            if cible and Path(cible).exists():
+                self.ouvrir_projet(Path(cible))
+            else:
+                self.montrer_accueil()
+        finally:
+            self._changement_session = False
+        self.rafraichir_projets()
+        QMessageBox.information(self, "Session terminée", texte)
+
+    def _fermer_tous_onglets_sans_question(self):
+        while self.onglets.count():
+            ed = self.onglets.widget(0)
+            ed.document().setModified(False)
+            self.onglets.removeTab(0)
+            ed.deleteLater()
+
+    def fermer_session(self, confirmer=True):
+        if self.cli_session:
+            if confirmer and QMessageBox.question(self, "Quitter la session", "Quitter la session ?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+            self.cli_session.quitter()
+            return
+        srv = self.srv_session
+        if not srv:
+            return
+        garder = True
+        if confirmer:
+            boite = QMessageBox(QMessageBox.Icon.Question, "Fermer la session",
+                                "Fermer la session ? Les participants sont déconnectés (ceux que tu as autorisés "
+                                "reçoivent une copie).\n\nGarder dans ton projet les modifications faites pendant "
+                                "la session ?", QMessageBox.StandardButton.Cancel, self)
+            oui = boite.addButton("Fermer et garder", QMessageBox.ButtonRole.AcceptRole)
+            non = boite.addButton("Fermer sans garder", QMessageBox.ButtonRole.DestructiveRole)
+            boite.exec()
+            if boite.clickedButton() not in (oui, non):
+                return
+            garder = boite.clickedButton() is oui
+        srv.fermer()
+        self.srv_session = None
+        ouverts = {}
+        for ed in self._editeurs():
+            if getattr(ed, "liaison", None):
+                ed.liaison.detacher()
+            ouverts[self._rel(ed.chemin)] = ed
+        for rel, doc in srv.docs.items():
+            ed = ouverts.get(rel)
+            if garder:
+                if ed:
+                    ed.enregistrer()
+                else:
+                    try:
+                        (self.projet.chemin / rel).write_text(doc.contenu(), encoding="utf-8", newline="\n")
+                    except OSError:
+                        pass
+            elif ed:
+                ed.charger()  # retour à la version enregistrée avant la session
+        self.panneau_session.montrer("")
+        self.rafraichir_projets()
+        self.toast.montrer("Session fermée" + (" · modifications gardées" if garder else ""), 2400)
+
     def aide_montage(self):
         """Fenêtre non modale : on peut câbler en gardant le code sous les yeux."""
         from .montage import DialogueMontage
@@ -1392,6 +1687,12 @@ class FenetrePrincipale(QMainWindow):
         if not self.arreter() or not self._fermer_tous_onglets():
             e.ignore()
             return
+        if self.srv_session or self.cli_session:
+            if QMessageBox.question(self, "Session en cours", "Fermer l'appli met fin à la session. Continuer ?") \
+                    != QMessageBox.StandardButton.Yes:
+                e.ignore()
+                return
+            self.fermer_session(confirmer=False)
         self._sauver_notes()
         self.moniteur.fermer()
         self.cli.arreter()

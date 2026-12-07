@@ -13,7 +13,20 @@ from forge.mise_a_jour import dossier_ressources
 def auto_test(app):
     """Vérification utilisée par la construction automatique de l'installateur."""
     import anthropic, keyring, qrcode  # noqa: F401  (modules embarqués dans l'.exe)
-    QTimer.singleShot(3000, app.quit)
+    from forge import session
+    cert, cle, _ = session.certificat()  # sessions : chiffrement (cryptography + TLS de Qt) et CRDT (pycrdt)
+    doc = session.DocPartage("é😀")
+    if cert.isNull() or cle.isNull() or doc.contenu() != "é😀":
+        sys.exit(3)
+    # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
+    srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
+    cli = session.ClientSession(app)
+    etapes = []
+    cli.etat.connect(etapes.append)
+    if not srv.demarrer():
+        sys.exit(4)
+    cli.connecter("127.0.0.1", srv.port, srv.code, "test")
+    QTimer.singleShot(6000, lambda: (srv.fermer(), app.exit(0 if any("attente" in e for e in etapes) else 5)))
 
 
 def main():

@@ -2,3 +2,5 @@ PySide6>=6.6
 anthropic>=0.40
 keyring>=24
 qrcode>=7.4
+pycrdt>=0.12
+cryptography>=42

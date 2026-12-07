@@ -274,6 +274,8 @@ class Explorateur(QWidget):
         self.cb_projet.clear()
         for p in projets:
             self.cb_projet.addItem(p.nom, str(p.chemin))
+        if projet and all(p.chemin != projet.chemin for p in projets):  # projet hors bibliothèque (session)
+            self.cb_projet.insertItem(0, f"{projet.nom}  ·  session", str(projet.chemin))
         self.cb_projet.addItem("＋ Nouveau projet…", None)
         if projet:
             self.cb_projet.setCurrentIndex(self.cb_projet.findData(str(projet.chemin)))
