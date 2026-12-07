@@ -274,6 +274,8 @@ class FenetrePrincipale(QMainWindow):
         a = QAction(texte, self, checkable=checkable)
         if raccourci:
             a.setShortcut(QKeySequence(raccourci))
+            touches = a.shortcut().toString(QKeySequence.SequenceFormat.NativeText).replace("Shift", "Maj")
+            a.setToolTip(f"{texte.replace('&', '').rstrip('…')} ({touches})")  # bulle : nom + raccourci en couleur
         a.triggered.connect(fn)
         if menu is not None:
             menu.addAction(a)

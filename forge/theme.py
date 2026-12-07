@@ -430,7 +430,7 @@ QRadioButton::indicator:checked { background: $accent; border: 3px solid $surfac
 
 QStatusBar { background: $fond; color: $texte2; border-top: 1px solid $bordure; }
 QStatusBar QLabel { color: $texte2; padding: 0 8px; }
-QToolTip { background: $surface; color: $texte; border: 1px solid $bordure; padding: 6px 8px; border-radius: 6px; }
+QToolTip { background: $surface; color: $texte; border: 1px solid $bordure; padding: 7px 10px; border-radius: 6px; }
 
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }

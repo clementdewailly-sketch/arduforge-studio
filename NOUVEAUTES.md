@@ -1,3 +1,16 @@
+## Nouveautés de la 1.10.0
+
+- **Animations plus fluides** : elles suivent maintenant la fréquence de ton écran (60, 120, 144 Hz…) au lieu
+  d'être limitées à 60 images/s, et durent un peu plus longtemps pour un rendu plus doux. Une image sautée ne
+  ralentit plus l'animation : sa position suit le temps réel.
+- **Défilement doux à la molette** dans les listes, l'explorateur, l'assistant et les fenêtres : le contenu
+  glisse au lieu de sauter (le pavé tactile et l'éditeur de code ne changent pas).
+- **Bulles d'aide plus lisibles** dans l'éditeur (survol et parenthèses) : type du symbole en couleur, code
+  coloré comme dans l'éditeur sur son fond, paramètre en cours surligné avec son numéro (« paramètre 2 / 3 »),
+  liste des paramètres avec leur rôle, constantes comme HIGH ou OUTPUT colorées dans les explications.
+  Dans tes commentaires, `code` et **gras** sont mis en forme.
+- **Infobulles des boutons** : nom en clair et raccourci clavier mis en valeur (ex. Ctrl+U).
+
 ## Nouveautés de la 1.9.0
 
 - **Thèmes minerais**, chacun en version **sombre et claire** : Cuivre, Émeraude, Diamant, Rubis, Saphir,

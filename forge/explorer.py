@@ -510,7 +510,7 @@ class BarreContexte(QFrame):
         self.paire.setVisible(self._cible is not None)
         if self._cible:
             self.paire.setText(f"⇄  {self._cible.name}")
-            self.paire.setToolTip("Basculer entre déclarations (.h) et code (.cpp)  —  Alt+O")
+            self.paire.setToolTip("Basculer entre déclarations (.h) et code (.cpp) (Alt+O)")
 
 
 # --------------------------------------------------------------------------

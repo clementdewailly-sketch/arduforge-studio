@@ -3,14 +3,18 @@
 Trois niveaux (Affichage > Apparence) : complètes, réduites (plus courtes), désactivées.
 Toutes les durées passent par duree() : rien ne bloque l'interface, tout reste interruptible.
 """
+import html
 import math
+import re
 import time
 
-from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPersistentModelIndex, QPoint, QPointF,
-                            QPropertyAnimation, QRect, QRectF, QTimer, QVariantAnimation, Qt)
+import shiboken6
+from PySide6.QtCore import (QEasingCurve, QElapsedTimer, QEvent, QObject, QPersistentModelIndex, QPoint, QPointF,
+                            QRect, QRectF, QTimer, Qt)
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QApplication, QDialog, QGraphicsOpacityEffect, QLabel, QProxyStyle, QPushButton,
-                               QStackedWidget, QStyle, QTabBar, QTabWidget, QToolButton, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QDialog, QGraphicsOpacityEffect,
+                               QLabel, QPlainTextEdit, QProxyStyle, QPushButton, QStackedWidget, QStyle, QTabBar,
+                               QTabWidget, QToolButton, QToolTip, QWidget)
 
 NIVEAUX = {"completes": ("Complètes", 1.0), "reduites": ("Réduites", 0.5), "aucune": ("Désactivées", 0.0)}
 PROFILS = {"theme": "Selon le thème (minerais)", "onde": "Onde (impact sur l'eau)",
@@ -98,26 +102,130 @@ def duree(ms: int) -> int:
 
 
 # --------------------------------------------------------------------------
+# Horloge d'images : toutes les animations avancent au rythme de l'écran (60, 120, 144 Hz…)
+# --------------------------------------------------------------------------
+class _Horloge(QObject):
+    """Un seul minuteur précis pour toute l'application, calé sur la fréquence de l'écran le plus rapide.
+
+    Qt anime par défaut à ~60 images/s ; ici on suit l'écran (jusqu'à 240 Hz). La position de chaque
+    animation est calculée d'après le temps réel écoulé : une image sautée ne ralentit rien.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.abonnes: list = []
+        self.minuteur = QTimer(self)
+        self.minuteur.setTimerType(Qt.TimerType.PreciseTimer)
+        self.minuteur.timeout.connect(self._tic)
+
+    @staticmethod
+    def frequence() -> float:
+        app = QApplication.instance()
+        try:
+            hz = max((e.refreshRate() for e in app.screens()), default=60.0)
+        except Exception:
+            hz = 60.0
+        return max(60.0, min(240.0, hz or 60.0))
+
+    def intervalle(self) -> int:
+        return max(4, int(1000 / self.frequence()))
+
+    def ajouter(self, a):
+        if a not in self.abonnes:
+            self.abonnes.append(a)
+        if not self.minuteur.isActive():
+            self.minuteur.start(self.intervalle())
+
+    def retirer(self, a):
+        if a in self.abonnes:
+            self.abonnes.remove(a)
+        if not self.abonnes:
+            self.minuteur.stop()
+
+    def _tic(self):
+        for a in list(self.abonnes):
+            if shiboken6.isValid(a):
+                a._avancer()
+            else:
+                self.retirer(a)
+
+
+_horloge: _Horloge | None = None
+
+
+def horloge() -> _Horloge:
+    global _horloge
+    if _horloge is None:
+        _horloge = _Horloge()
+    return _horloge
+
+
+class Anim(QObject):
+    """Animation de depart à arrivee en `ms`, rythmée par l'horloge d'images ; pas(v) à chaque image."""
+
+    def __init__(self, parent: QObject, ms: int, pas, fin=None, courbe=QEasingCurve.Type.OutCubic,
+                 depart: float = 0.0, arrivee: float = 1.0):
+        super().__init__(parent)
+        self.ms, self.pas, self.fin = max(1, int(ms)), pas, fin
+        self.courbe = QEasingCurve(courbe)
+        self.depart, self.arrivee, self.valeur = float(depart), float(arrivee), float(depart)
+        self.chrono = QElapsedTimer()
+        self.en_cours = False
+
+    def start(self):
+        self.chrono.start()
+        self.en_cours = True
+        horloge().ajouter(self)
+        self._appliquer(0.0)
+        return self
+
+    def stop(self):
+        self.en_cours = False
+        horloge().retirer(self)
+
+    def _avancer(self):
+        x = min(1.0, self.chrono.nsecsElapsed() / (self.ms * 1e6))
+        if not self._appliquer(x):
+            return
+        if x >= 1.0:
+            self.stop()
+            if self.fin:
+                try:
+                    self.fin()
+                except RuntimeError:
+                    pass
+            self.deleteLater()
+
+    def _appliquer(self, x: float) -> bool:
+        self.valeur = self.depart + (self.arrivee - self.depart) * self.courbe.valueForProgress(x)
+        try:
+            self.pas(self.valeur)
+            return True
+        except RuntimeError:  # widget détruit pendant l'animation
+            self.stop()
+            return False
+
+
+# --------------------------------------------------------------------------
 # Fondus
 # --------------------------------------------------------------------------
-def fondu_entree(widget: QWidget, ms=140):
+def fondu_entree(widget: QWidget, ms=160):
     """Fait apparaître un widget (fenêtre : opacité ; widget enfant : effet d'opacité)."""
     d = duree(ms)
     if d <= 0:
         return
+    for ancienne in widget.findChildren(Anim, "_fondu", Qt.FindChildOption.FindDirectChildrenOnly):
+        ancienne.stop()
+        ancienne.deleteLater()
     if widget.isWindow():
         widget.setWindowOpacity(0.0)
-        anim = QPropertyAnimation(widget, b"windowOpacity", widget)
+        a = Anim(widget, d, widget.setWindowOpacity)
     else:
         effet = QGraphicsOpacityEffect(widget)
         widget.setGraphicsEffect(effet)
-        anim = QPropertyAnimation(effet, b"opacity", widget)
-        anim.finished.connect(lambda: widget.setGraphicsEffect(None))  # rendu net une fois fini
-    anim.setDuration(d)
-    anim.setStartValue(0.0)
-    anim.setEndValue(1.0)
-    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-    anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+        a = Anim(widget, d, effet.setOpacity, lambda: widget.setGraphicsEffect(None))  # rendu net une fois fini
+    a.setObjectName("_fondu")
+    a.start()
 
 
 # --------------------------------------------------------------------------
@@ -149,11 +257,8 @@ class _Transition(QWidget):
             ms = int(ms * {"facettes": 1.25, "geode": 1.3, "paillettes": 1.25, "eclat": 1.15}.get(self.profil, 1.0))
         self.raise_()
         self.show()
-        self.anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=max(1, ms))
-        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic if self.profil != "onde" else QEasingCurve.Type.OutQuart)
-        self.anim.valueChanged.connect(self._pas)
-        self.anim.finished.connect(self.deleteLater)
-        self.anim.start()
+        courbe = QEasingCurve.Type.OutQuart if self.profil == "onde" else QEasingCurve.Type.OutCubic
+        self.anim = Anim(self, ms, self._pas, self.deleteLater, courbe).start()
 
     def _pas(self, v):
         self.p = float(v)
@@ -521,11 +626,7 @@ class OndeClic(QWidget):
         self.t = 0.0
         self.show()
         self.raise_()
-        a = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=max(1, duree(int(380 * min(1.3, _amplitude)))))
-        a.setEasingCurve(QEasingCurve.Type.OutCubic)
-        a.valueChanged.connect(self._pas)
-        a.finished.connect(self.deleteLater)
-        a.start()
+        Anim(self, duree(int(440 * min(1.3, _amplitude))), self._pas, self.deleteLater).start()
 
     def _pas(self, v):
         self.t = float(v)
@@ -572,7 +673,7 @@ def _origine(hote: QWidget, zone: QRect) -> QPoint | None:
     return QPoint(max(0, min(zone.width(), pt.x())), max(0, min(zone.height(), pt.y())))
 
 
-def transition(hote: QWidget, changer, sens: int = 1, zone: QRect | None = None, ms: int = 260):
+def transition(hote: QWidget, changer, sens: int = 1, zone: QRect | None = None, ms: int = 300):
     """Applique changer() puis anime le passage de l'ancienne à la nouvelle vue dans `zone` de `hote`."""
     d = duree(ms)
     if d <= 0 or not hote.isVisible():
@@ -587,7 +688,7 @@ def transition(hote: QWidget, changer, sens: int = 1, zone: QRect | None = None,
     _Transition(hote, zone, ancien, nouveau, sens, d, _origine(hote, zone))
 
 
-def apparition(w: QWidget, ms: int = 220):
+def apparition(w: QWidget, ms: int = 250):
     """Fait monter un widget depuis la couleur de fond du thème (panneau qui s'ouvre)."""
     d = duree(ms)
     hote = w.parentWidget()
@@ -607,7 +708,7 @@ def _brancher_onglets(tw: QTabWidget):
 
     def change(i):
         avant, etat["avant"] = etat["avant"], i
-        d = duree(240)
+        d = duree(280)
         if d <= 0 or not tw.isVisible() or pile is None or avant < 0 or avant == i or tw.widget(avant) is None:
             return
         _retirer_transitions(tw)
@@ -626,8 +727,7 @@ class IndicateurOnglets(QWidget):
         super().__init__(barre)
         self.barre = barre
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.anim = QPropertyAnimation(self, b"geometry", self)
-        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.anim: Anim | None = None
         barre.currentChanged.connect(lambda _: self.placer(True))
         barre.tabMoved.connect(lambda *_: self.placer(False))
         barre.installEventFilter(self)
@@ -651,13 +751,20 @@ class IndicateurOnglets(QWidget):
             return
         self.show()
         self.raise_()
-        self.anim.stop()
-        d = duree(220)
+        if self.anim is not None and shiboken6.isValid(self.anim):
+            self.anim.stop()
+            self.anim.deleteLater()
+        self.anim = None
+        d = duree(250)
         if anime and d > 0 and self.geometry().width() > 0:
-            self.anim.setDuration(d)
-            self.anim.setStartValue(self.geometry())
-            self.anim.setEndValue(cible)
-            self.anim.start()
+            a, b = QRectF(self.geometry()), QRectF(cible)
+
+            def pas(v):  # interpolation en sous-pixels, arrondie à la fin seulement
+                r = QRectF(a.x() + (b.x() - a.x()) * v, a.y() + (b.y() - a.y()) * v,
+                           a.width() + (b.width() - a.width()) * v, a.height() + (b.height() - a.height()) * v)
+                self.setGeometry(r.toAlignedRect() if v >= 1 else r.toRect())
+
+            self.anim = Anim(self, d, pas).start()
         else:
             self.setGeometry(cible)
 
@@ -714,7 +821,7 @@ class AnimateurSurvol(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.anims: dict[int, QVariantAnimation] = {}
+        self.anims: dict[int, Anim] = {}
 
     def eventFilter(self, obj, ev):
         global _dernier_clic
@@ -740,19 +847,21 @@ class AnimateurSurvol(QObject):
         repos, survol, prop = couleurs
         cle = id(w)
         anim = self.anims.get(cle)
-        depart = anim.currentValue() if anim and anim.state() == QAbstractAnimation.State.Running else (0.0 if entree else 1.0)
-        if anim:
+        vivante = anim is not None and shiboken6.isValid(anim)
+        depart = anim.valeur if vivante and anim.en_cours else (0.0 if entree else 1.0)
+        if vivante:
             anim.stop()
-        anim = QVariantAnimation(w)
-        anim.setStartValue(float(depart))
-        anim.setEndValue(1.0 if entree else 0.0)
-        anim.setDuration(duree(120 if entree else 180))
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.deleteLater()
+        dernier = [""]
 
         def pas(v, w=w):
+            regle = f"{prop}: {_melange(repos, survol, float(v))};"
+            if regle == dernier[0]:  # même couleur qu'à l'image précédente : rien à recalculer
+                return
+            dernier[0] = regle
             try:
                 w.setProperty("_survol", True)
-                w.setStyleSheet(f"{prop}: {_melange(repos, survol, float(v))};")
+                w.setStyleSheet(regle)
             except RuntimeError:  # bouton détruit pendant l'animation
                 pass
 
@@ -765,8 +874,7 @@ class AnimateurSurvol(QObject):
                     pass
             self.anims.pop(cle, None)
 
-        anim.valueChanged.connect(pas)
-        anim.finished.connect(fin)
+        anim = Anim(w, duree(140 if entree else 210), pas, fin, depart=depart, arrivee=1.0 if entree else 0.0)
         self.anims[cle] = anim
         anim.start()
 
@@ -784,27 +892,25 @@ class AnimateurFenetres(QObject):
             elif isinstance(obj, QTabBar) and not obj.property("_indicateur"):
                 obj.setProperty("_indicateur", True)
                 IndicateurOnglets(obj)
+            elif isinstance(obj, QAbstractItemView):  # listes et arbres : défilement au pixel, pas ligne par ligne
+                obj.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         return False
 
     @staticmethod
     def _entree(fen: QDialog):
-        d = duree(200)
+        d = duree(230)
         if d <= 0:
             return
         fen.setWindowOpacity(0.0)
         arrivee = fen.pos()
-        anim = QVariantAnimation(fen, startValue=0.0, endValue=1.0, duration=d)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         def pas(v, fen=fen, arrivee=arrivee):
-            try:
-                fen.setWindowOpacity(float(v))
-                fen.move(arrivee + QPoint(0, round(12 * (1 - float(v)))))
-            except RuntimeError:
-                pass
+            fen.setWindowOpacity(float(v))
+            decalage = round(12 * (1 - float(v)))
+            if fen.pos().y() != arrivee.y() + decalage:  # ne déplace la fenêtre que si un pixel change
+                fen.move(arrivee + QPoint(0, decalage))
 
-        anim.valueChanged.connect(pas)
-        QTimer.singleShot(0, lambda: (pas(0.0), anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)))
+        QTimer.singleShot(0, lambda: shiboken6.isValid(fen) and Anim(fen, d, pas).start())
 
 
 class StyleReactif(QProxyStyle):
@@ -862,7 +968,10 @@ class SurvolListe(QObject):
         self.vue = vue
         self.niveaux: dict[QPersistentModelIndex, float] = {}
         self.cible: QPersistentModelIndex | None = None
-        self.minuteur = QTimer(self, interval=16, timeout=self._pas)
+        self.minuteur = QTimer(self, timeout=self._pas)
+        self.minuteur.setTimerType(Qt.TimerType.PreciseTimer)
+        self.minuteur.setInterval(horloge().intervalle())
+        self.chrono = QElapsedTimer()
         vue.setMouseTracking(True)
         vue.entered.connect(self._entree)
         vue.viewport().installEventFilter(self)
@@ -870,17 +979,23 @@ class SurvolListe(QObject):
     def _entree(self, index):
         self.cible = QPersistentModelIndex(index)
         self.niveaux.setdefault(self.cible, 0.0)
-        self.minuteur.start()
+        self._lancer()
 
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Type.Leave:
             self.cible = None
-            self.minuteur.start()
+            self._lancer()
         return False
 
+    def _lancer(self):
+        if not self.minuteur.isActive():
+            self.chrono.start()
+            self.minuteur.start()
+
     def _pas(self):
-        d = duree(120)
-        pas = 1.0 if d <= 0 else 16 / d
+        d = duree(140)
+        ecoule = max(1, self.chrono.restart())  # temps réel depuis l'image précédente
+        pas = 1.0 if d <= 0 else ecoule / d
         fini = True
         for idx in list(self.niveaux):
             but = 1.0 if idx == self.cible else 0.0
@@ -911,8 +1026,7 @@ class Toast(QLabel):
         self.hide()
         self.effet = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self.effet)
-        self.anim = QPropertyAnimation(self.effet, b"opacity", self)
-        self.anim.finished.connect(self._fin_anim)
+        self.anim: Anim | None = None
         self.minuteur = QTimer(self, singleShot=True, timeout=self._disparaitre)
 
     def montrer(self, texte: str, ms=1600):
@@ -923,23 +1037,100 @@ class Toast(QLabel):
         self.raise_()
         depart = self.effet.opacity() if self.isVisible() else 0.0
         self.show()
-        self.anim.stop()
-        self.anim.setDuration(max(1, duree(140)))
-        self.anim.setStartValue(depart)
-        self.anim.setEndValue(1.0)
-        self.anim.start()
+        self._animer(depart, 1.0, 160)
         self.minuteur.start(ms)
 
     def _disparaitre(self):
-        self.anim.stop()
-        self.anim.setDuration(max(1, duree(260)))
-        self.anim.setStartValue(self.effet.opacity())
-        self.anim.setEndValue(0.0)
-        self.anim.start()
+        self._animer(self.effet.opacity(), 0.0, 300)
+
+    def _animer(self, depart, arrivee, ms):
+        if self.anim and shiboken6.isValid(self.anim):
+            self.anim.stop()
+            self.anim.deleteLater()
+        self.anim = Anim(self, duree(ms), self.effet.setOpacity, self._fin_anim, depart=depart, arrivee=arrivee).start()
 
     def _fin_anim(self):
         if self.effet.opacity() == 0.0:
             self.hide()
+
+
+# --------------------------------------------------------------------------
+# Infobulles des boutons et menus : titre net, raccourci mis en valeur, détails en retrait
+# --------------------------------------------------------------------------
+_RACCOURCI = re.compile(r"\s*\(((?:Ctrl|Maj|Shift|Alt|Échap|Suppr|Entrée|F\d{1,2})[^()]*)\)")
+
+
+def bulle_html(texte: str) -> str:
+    """Infobulle en texte simple → HTML lisible aux couleurs du thème."""
+    t = _theme
+    lignes = texte.strip().split("\n")
+    titre = lignes[0]
+    raccourci = ""
+    m = _RACCOURCI.search(titre)
+    if m:
+        titre = (titre[:m.start()] + titre[m.end():]).strip()
+        touches = "<span style='color:{0}'>+</span>".format(t.get("texte3", "#888")).join(
+            f"<span style='color:{t.get('accent', '#2dd4bf')}; font-weight:700'>{html.escape(k)}</span>"
+            for k in m.group(1).split("+"))
+        raccourci = f"&nbsp;&nbsp;&nbsp;{touches}"
+    h = (f"<div style='white-space:pre'><span style='color:{t.get('texte', '#ddd')}; font-weight:600'>"
+         f"{html.escape(titre)}</span>{raccourci}</div>")
+    for l in lignes[1:]:
+        if l.strip():
+            h += f"<div style='margin-top:3px; color:{t.get('texte2', '#aaa')}'>{html.escape(l)}</div>"
+    return h
+
+
+class BullesLisibles(QObject):
+    """Remplace les infobulles en texte brut par leur version mise en forme (les bulles HTML restent telles quelles)."""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.ToolTip and isinstance(obj, QWidget):
+            texte = obj.toolTip()
+            if texte and not texte.lstrip().startswith("<") and _theme:
+                QToolTip.showText(ev.globalPos(), bulle_html(texte), obj, QRect(), obj.toolTipDuration())
+                return True
+        return False
+
+
+class DefilementDoux(QObject):
+    """Molette de souris : le contenu glisse jusqu'à sa nouvelle position au lieu de sauter.
+
+    Les pavés tactiles (déjà fluides) et l'éditeur de code (défilement par lignes) ne sont pas touchés ;
+    Ctrl/Maj + molette gardent leur rôle habituel (zoom, défilement horizontal).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.anims: dict[int, Anim] = {}
+
+    def eventFilter(self, obj, ev):
+        if ev.type() != QEvent.Type.Wheel or not actives() or not ev.pixelDelta().isNull() \
+                or ev.modifiers() != Qt.KeyboardModifier.NoModifier or not ev.angleDelta().y():
+            return False
+        zone = obj.parentWidget() if isinstance(obj, QWidget) else None
+        if not isinstance(zone, QAbstractScrollArea) or obj is not zone.viewport() or isinstance(zone, QPlainTextEdit):
+            return False
+        barre = zone.verticalScrollBar()
+        if barre.maximum() <= barre.minimum():
+            return False
+        pas = -ev.angleDelta().y() / 120 * QApplication.wheelScrollLines() * max(1, barre.singleStep())
+        anim = self.anims.get(id(barre))
+        en_cours = anim is not None and shiboken6.isValid(anim) and anim.en_cours
+        depart = barre.value()
+        cible = (anim.arrivee if en_cours else depart) + pas
+        cible = max(barre.minimum(), min(barre.maximum(), cible))
+        if en_cours:
+            anim.stop()
+            anim.deleteLater()
+        if cible != depart:
+            cle = id(barre)
+            a = Anim(barre, duree(230), lambda v, b=barre: b.setValue(round(v)), lambda: self.anims.pop(cle, None),
+                     depart=depart, arrivee=cible)
+            self.anims[cle] = a
+            a.start()
+        ev.accept()
+        return True
 
 
 def installer(app: QApplication):
@@ -947,5 +1138,9 @@ def installer(app: QApplication):
     app.setStyle(StyleReactif("Fusion"))
     app._survol = AnimateurSurvol(app)
     app._fenetres = AnimateurFenetres(app)
+    app._defilement = DefilementDoux(app)
+    app._bulles = BullesLisibles(app)
+    app.installEventFilter(app._bulles)
     app.installEventFilter(app._survol)
     app.installEventFilter(app._fenetres)
+    app.installEventFilter(app._defilement)

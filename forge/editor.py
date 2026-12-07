@@ -132,13 +132,90 @@ FERMANTS = {")", "]", "}"}
 PAIRES_AUTO = True  # réglage Apparence > Éditeur
 
 
+LARGEUR_BULLE = 520
+GENRES = {"fn": ("fonction", "fonction"), "var": ("variable", "variable"), "type": ("type", "classe"),
+          "const": ("constante", "constante")}
+
+
+def _melange(a: str, b: str, t: float) -> str:
+    ca, cb = QColor(a), QColor(b)
+    return QColor(round(ca.red() + (cb.red() - ca.red()) * t), round(ca.green() + (cb.green() - ca.green()) * t),
+                  round(ca.blue() + (cb.blue() - ca.blue()) * t)).name()
+
+
+class Bulle:
+    """Met en forme les bulles d'aide : étiquette colorée, bloc de code coloré comme l'éditeur, texte aéré."""
+
+    def __init__(self, t: dict, police: str, taille: float, symboles: dict):
+        self.t, self.police, self.taille, self.symboles = t, police, taille, symboles
+
+    def code(self, texte: str, actif: tuple[int, int] | None = None) -> str:
+        """Code coloré ; `actif` = (début, fin) du passage à mettre en évidence (paramètre en cours)."""
+        from .surlignage import lignes_html
+        t = self.t
+        if actif:
+            a, b = actif
+            fond = _melange(t["editeur"], t["accent"], 0.30)
+            milieu = "".join(lignes_html(texte[a:b], t, self.symboles))
+            corps = ("".join(lignes_html(texte[:a], t, self.symboles))
+                     + f"<span style='background-color:{fond}; font-weight:700; text-decoration:underline'>{milieu}</span>"
+                     + "".join(lignes_html(texte[b:], t, self.symboles)))
+        else:
+            corps = "<br>".join(lignes_html(texte, t, self.symboles))
+        return f"<span style=\"font-family:'{self.police}'; font-size:{self.taille:.1f}pt; color:{t['texte']}\">{corps}</span>"
+
+    def bloc(self, texte: str, couleur: str, actif=None) -> str:
+        """Bloc de code sur le fond de l'éditeur, avec un liseré de couleur à gauche."""
+        return (f"<table cellspacing='0' cellpadding='0' style='margin-top:5px; margin-bottom:2px'><tr>"
+                f"<td width='3' bgcolor='{couleur}'></td>"
+                f"<td bgcolor='{self.t['editeur']}' style='padding:6px 10px; white-space:pre-wrap'>{self.code(texte, actif)}</td>"
+                f"</tr></table>")
+
+    def etiquette(self, genre: str, couleur: str, lieu: str = "") -> str:
+        h = f"<span style='color:{couleur}; font-weight:700; font-size:8pt'>{html.escape(genre.upper())}</span>"
+        if lieu:
+            h += f"<span style='color:{self.t['texte3']}; font-size:8pt'>&nbsp;&nbsp;·&nbsp;&nbsp;{html.escape(lieu)}</span>"
+        return h
+
+    def texte(self, s: str, cle: str = "texte") -> str:
+        """Texte lisible : `code` et constantes (HIGH, OUTPUT…) colorés, **gras**, retours à la ligne gardés."""
+        morceaux = re.split(r"(`[^`]+`|\*\*[^*]+\*\*|\b[A-Z][A-Z0-9_]{2,}\b)", s)
+        h = ""
+        for m in morceaux:
+            if not m:
+                continue
+            if m.startswith("`") and m.endswith("`"):
+                h += self.code(m[1:-1])
+            elif m.startswith("**"):
+                h += f"<b>{html.escape(m[2:-2])}</b>"
+            elif re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", m) and (m in CONSTANTES or m in compl.CONST_DOC):
+                h += self.code(m)
+            else:
+                h += html.escape(m).replace("\n", "<br>")
+        return f"<span style='color:{self.t[cle]}'>{h}</span>"
+
+    def parametre(self, nom: str, aide: str, actif: bool = False) -> str:
+        t = self.t
+        puce = f"<span style='color:{t['accent'] if actif else t['texte3']}'>{'▸' if actif else '•'}</span>"
+        poids = "font-weight:700;" if actif else ""
+        return (f"<tr><td style='padding:1px 6px 1px 0'>{puce}</td>"
+                f"<td style='padding:1px 10px 1px 0; white-space:pre; {poids}'>{self.code(nom)}</td>"
+                f"<td style='padding:1px 0'>{self.texte(aide, 'texte' if actif else 'texte2')}</td></tr>")
+
+    def parametres(self, lignes: list[str]) -> str:
+        return f"<table cellspacing='0' cellpadding='0' style='margin-top:4px'>{''.join(lignes)}</table>" if lignes else ""
+
+    def pied(self, s: str) -> str:
+        return f"<div style='margin-top:6px; color:{self.t['texte3']}; font-size:8pt'>{html.escape(s)}</div>"
+
+
 class Infobulle(QFrame):
     """Petite fiche flottante dans l'éditeur (aide aux paramètres, survol)."""
 
     def __init__(self, parent):
         super().__init__(parent, objectName="infobulle")
         self.texte = QLabel(textFormat=Qt.TextFormat.RichText, wordWrap=True)
-        self.texte.setMaximumWidth(460)
+        self.texte.setMaximumWidth(LARGEUR_BULLE)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
         lay.addWidget(self.texte)
@@ -150,7 +227,7 @@ class Infobulle(QFrame):
         mesure = QTextDocument()
         mesure.setDefaultFont(self.texte.font())
         mesure.setHtml(html_)
-        self.texte.setFixedWidth(int(min(460, mesure.idealWidth() + 6)))  # largeur naturelle, retour à la ligne au-delà
+        self.texte.setFixedWidth(int(min(LARGEUR_BULLE, mesure.idealWidth() + 6)))  # largeur naturelle, retour à la ligne au-delà
         self.texte.setText(html_)
         self.adjustSize()
         p = self.parentWidget()
@@ -162,7 +239,7 @@ class Infobulle(QFrame):
         self.raise_()
         if not self.isVisible():
             self.show()
-            fondu_entree(self, 110)
+            fondu_entree(self, 130)
         elif nouveau:
             self.update()
 
@@ -617,6 +694,26 @@ class EditeurCode(QPlainTextEdit):
                 return None
         return None
 
+    def _bulle(self, params: list[str] = ()) -> Bulle:
+        symboles = {nom: GENRES.get(i.genre, ("", None))[1] for nom, i in self._index.items()}
+        for p in params:  # noms des paramètres colorés comme des variables
+            m = re.search(r"([A-Za-z_]\w*)\s*(?:=.*)?$", p)
+            if m and m.group(1) not in symboles:
+                symboles[m.group(1)] = "variable"
+        f = self.font()
+        return Bulle(self.theme, f.family(), max(8.5, f.pointSizeF() - 0.5), symboles)
+
+    @staticmethod
+    def _positions(libelle: str, params: list[str]) -> list[tuple[int, int]]:
+        pos, i = [], libelle.find("(") + 1
+        for p in params:
+            d = libelle.find(p, i)
+            if d < 0:
+                return []
+            pos.append((d, d + len(p)))
+            i = d + len(p)
+        return pos
+
     def _aide_parametres(self):
         appel = self._appel_en_cours()
         sig = compl.signature(appel[1], appel[0], self._index) if appel else None
@@ -626,22 +723,30 @@ class EditeurCode(QPlainTextEdit):
         libelle, params, doc = sig
         n = appel[2]
         t = self.theme
-        html_ = html.escape(libelle)
-        if 0 <= n < len(params):  # paramètre en cours de saisie en évidence
-            p = html.escape(params[n])
-            html_ = html_.replace(p, f"<span style='color:{t['accent']};font-weight:700'>{p}</span>", 1)
-            nom_p = params[n].split()[-1] if params[n].split() else params[n]
-            aide = compl.ARDUINO_DOC.get(appel[1], ("", {}))[1].get(params[n]) or \
-                compl.ARDUINO_DOC.get(appel[1], ("", {}))[1].get(nom_p)
-            if aide:
-                html_ += f"<br><span style='color:{t['texte2']}'>{html.escape(params[n])} : {html.escape(aide)}</span>"
-        elif params:
-            html_ += f"<br><span style='color:{t['erreur']}'>Trop de paramètres : {len(params)} attendu(s)</span>"
+        b = self._bulle(params)
+        positions = self._positions(libelle, params)
+        actif = positions[n] if 0 <= n < len(positions) else None
+        info = self._index.get(appel[1]) if not appel[0] else None
+        genre = "méthode" if appel[0] else "fonction" if info else "fonction Arduino"
+        lieu = f"paramètre {n + 1} / {len(params)}" if 0 <= n < len(params) else ""
+        html_ = b.etiquette(genre, t["fonction"] if info else t["arduino"], lieu) + b.bloc(libelle, t["accent"], actif)
+        aides = compl.ARDUINO_DOC.get(appel[1], ("", {}))[1]
+        lignes = []
+        for i, p in enumerate(params):
+            nom_p = p.split()[-1] if p.split() else p
+            aide = aides.get(p) or aides.get(nom_p)
+            if aide or i == n:
+                lignes.append(b.parametre(p if p in aides else nom_p, aide or "", i == n))
+        html_ += b.parametres(lignes)
+        if params and n >= len(params):
+            html_ += (f"<div style='margin-top:4px; color:{t['erreur']}; font-weight:600'>"
+                      f"Trop de paramètres : {len(params)} attendu(s)</div>")
+        elif not params and n > 0:
+            html_ += f"<div style='margin-top:4px; color:{t['erreur']}; font-weight:600'>Aucun paramètre attendu</div>"
         if doc:
-            html_ += f"<br><span style='color:{t['texte3']}'>{html.escape(doc)}</span>"
+            html_ += f"<div style='margin-top:5px'>{b.texte(doc, 'texte2')}</div>"
         r = self.cursorRect()
-        self.infobulle.montrer(f"<span style=\"font-family:'{self.font().family()}'\">{html_}</span>",
-                               r.left(), r.top(), au_dessus=True)
+        self.infobulle.montrer(html_, r.left(), r.top(), au_dessus=True)
 
     # --- fiche au survol, Ctrl+clic ----------------------------------------
     def _mot_a(self, pos):
@@ -656,29 +761,34 @@ class EditeurCode(QPlainTextEdit):
 
     def _fiche(self, mot, objet) -> str | None:
         t = self.theme
-        gris = f"color:{t['texte2']}"
         info = self._index.get(mot) if not objet else None
         if info:
-            libelle = {"fn": "fonction", "var": "variable", "type": "type", "const": "constante"}[info.genre]
+            genre, cle = GENRES.get(info.genre, ("symbole", "texte"))
             fichier = info.chemin.replace("\\", "/").rsplit("/", 1)[-1]
-            html_ = (f"<code><b>{html.escape(info.detail)}</b></code><br><span style='{gris}'>{libelle} · "
-                     f"{html.escape(fichier)}, ligne {info.ligne}</span>")
+            b = self._bulle(compl._params(info.detail) if info.genre == "fn" else ())
+            html_ = b.etiquette(genre, t[cle], f"{fichier}, ligne {info.ligne}") + b.bloc(info.detail, t[cle])
             if info.doc:
-                html_ += f"<br>{html.escape(info.doc)}"
-            return html_ + f"<br><span style='color:{t['texte3']}'>Ctrl+clic : aller à la définition</span>"
+                html_ += f"<div style='margin-top:5px'>{b.texte(info.doc)}</div>"
+            return html_ + b.pied("Ctrl+clic : aller à la définition")
         if objet in compl.MEMBRES and mot in compl.MEMBRES[objet]:
-            return (f"<code><b>{html.escape(objet)}.{html.escape(compl.MEMBRES[objet][mot])}</b></code>"
-                    + (f"<br>{html.escape(compl.MEMBRES_DOC[mot])}" if mot in compl.MEMBRES_DOC else ""))
+            sig = f"{objet}.{compl.MEMBRES[objet][mot]}"
+            b = self._bulle(compl._params(sig))
+            html_ = b.etiquette("méthode", t["fonction"], objet) + b.bloc(sig, t["fonction"])
+            if mot in compl.MEMBRES_DOC:
+                html_ += f"<div style='margin-top:5px'>{b.texte(compl.MEMBRES_DOC[mot])}</div>"
+            return html_
         if mot in compl.ARDUINO_API:
             desc, params = compl.ARDUINO_DOC.get(mot, ("", {}))
-            html_ = f"<code><b>{html.escape(compl.ARDUINO_API[mot])}</b></code><br><span style='{gris}'>fonction Arduino</span>"
+            b = self._bulle(compl._params(compl.ARDUINO_API[mot]))
+            html_ = b.etiquette("fonction Arduino", t["arduino"]) + b.bloc(compl.ARDUINO_API[mot], t["arduino"])
             if desc:
-                html_ += f"<br>{html.escape(desc)}"
-            for p, d in params.items():
-                html_ += f"<br><span style='{gris}'>• <code>{html.escape(p)}</code> : {html.escape(d)}</span>"
+                html_ += f"<div style='margin-top:5px'>{b.texte(desc)}</div>"
+            html_ += b.parametres([b.parametre(p, d) for p, d in params.items()])
             return html_
         if mot in compl.CONST_DOC:
-            return f"<code><b>{mot}</b></code><br><span style='{gris}'>constante Arduino</span><br>{html.escape(compl.CONST_DOC[mot])}"
+            b = self._bulle()
+            return (b.etiquette("constante Arduino", t["constante"]) + b.bloc(mot, t["constante"])
+                    + f"<div style='margin-top:5px'>{b.texte(compl.CONST_DOC[mot])}</div>")
         return None
 
     def mouseMoveEvent(self, e):
