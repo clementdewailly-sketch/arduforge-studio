@@ -34,7 +34,7 @@ from .explorer import BarreContexte, Explorateur, ZoneOnglets, fichier_associe, 
 from .raccourcis import PanneauRaccourcis
 from .recherche import PanneauRecherche
 from .project import ErreurProjet, Projet, lister_projets, nom_valide
-from .serial_monitor import MoniteurSerie
+from .serial_monitor import MoniteurSerie, vitesse_serie
 from .share_server import ServeurPartage
 
 RE_ERREUR = re.compile(r"((?:[A-Za-z]:)?[^:\n]+\.(?:ino|h|hpp|cpp|c)):(\d+):(?:\d+:)?\s*(error|warning|erreur)?")
@@ -235,6 +235,7 @@ class FenetrePrincipale(QMainWindow):
         self.console = Console(self.aller_a)
         self.d_sortie = self._dock("Sortie", "sortie", self.console, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.moniteur = MoniteurSerie()
+        self.moniteur.lire_vitesse_code = lambda: vitesse_serie(self._fichiers_projet())
         self.d_moniteur = self._dock("Moniteur série", "moniteur", self.moniteur,
                                      Qt.DockWidgetArea.BottomDockWidgetArea)
         self.tabifyDockWidget(self.d_sortie, self.d_moniteur)
@@ -322,7 +323,7 @@ class FenetrePrincipale(QMainWindow):
         self._action("Rechercher dans le fichier", lambda: self.rechercher(True), "Ctrl+F", m)
         self._action("Rechercher dans le projet", lambda: self.rechercher(False), "Ctrl+Shift+F", m)
         m.addSeparator()
-        self._action("Installer une bibliothèque…", self.installer_lib, None, m)
+        self._action("Bibliothèques…", self.installer_lib, "Ctrl+Shift+I", m)
         self._action("Sauvegarder maintenant", self.sauvegarde_manuelle, None, m)
         self._action("Ouvrir les sauvegardes", lambda: self.ouvrir_dossier(".sauvegardes"), None, m)
 
@@ -721,6 +722,7 @@ class FenetrePrincipale(QMainWindow):
         self.rafraichir_projets()
         self.montrer_editeur()
         self._maj_etat()
+        self.moniteur.caler_vitesse()  # vitesse de Serial.begin du projet
 
     def nouveau_projet(self):
         d = DialogueNom("Nouveau projet", "Nom du projet :", self)
@@ -883,6 +885,7 @@ class FenetrePrincipale(QMainWindow):
         ed = self.onglets.currentWidget()
         if ed and ed.enregistrer():
             self.toast.montrer(f"✔ {ed.chemin.name} enregistré")
+            self.moniteur.caler_vitesse()
 
     def tout_enregistrer(self) -> bool:
         return all(ed.enregistrer() for ed in self._editeurs() if ed.est_modifie)
@@ -1041,11 +1044,14 @@ class FenetrePrincipale(QMainWindow):
             ok and self.charger_cartes()))
 
     def installer_lib(self):
-        nom, ok = QInputDialog.getText(self, "Bibliothèque", "Nom exact (ex : Servo, DHT sensor library) :")
-        if ok and nom.strip():
-            self.d_sortie.raise_()
-            self.cli.installer_lib(nom.strip(), lambda ok, _: self.console.ecrire(
-                "Bibliothèque installée." if ok else "Échec de l'installation.", "ok" if ok else "err"))
+        """Gestionnaire de bibliothèques (fenêtre non modale) : recherche, installation, mise à jour."""
+        from .gestion_libs import DialogueBibliotheques
+        if getattr(self, "_libs", None) is None:
+            self._libs = DialogueBibliotheques(self.cli, self)
+        self._libs.show()
+        self._libs.raise_()
+        self._libs.activateWindow()
+        self._libs.actualiser()
 
     # ======================================================================
     # Compilation et téléversement
@@ -1127,6 +1133,7 @@ class FenetrePrincipale(QMainWindow):
             return []
 
     def _controle_broches(self, fqbn):
+        self.moniteur.caler_vitesse()
         alertes = self._alertes_broches(fqbn)
         if alertes:
             self.console.ecrire(f"Contrôle des broches : {len(alertes)} remarque(s) (double-clic pour y aller).", "warn")

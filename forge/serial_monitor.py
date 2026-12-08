@@ -10,10 +10,32 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineE
                                QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import theme as themes
+from .broches import _sans_commentaires
 
 VITESSES = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200, 230400, 250000,
             500000, 1000000, 2000000]
 FINS = {"Aucune": b"", "LF (\\n)": b"\n", "CR (\\r)": b"\r", "CR+LF": b"\r\n"}
+
+
+_BEGIN = re.compile(r"\bSerial\s*\.\s*begin\s*\(\s*([A-Za-z_]\w*|\d+)\s*[,)]")
+
+
+def vitesse_serie(fichiers: dict[str, str]) -> int | None:
+    """Vitesse de Serial.begin(…) dans le projet (nombre, #define ou constante), None si absente ou ambiguë."""
+    texte = "\n".join(_sans_commentaires(t) for f, t in fichiers.items()
+                      if f.endswith((".ino", ".h", ".hpp", ".cpp", ".c")))
+    vues = set()
+    for m in _BEGIN.finditer(texte):
+        v = m.group(1)
+        for _ in range(3):  # BAUD -> 115200 (#define BAUD 115200 / const long BAUD = 115200;)
+            if v.isdigit():
+                break
+            d = re.search(rf"#\s*define\s+{v}\s+\(?(\w+)|\b{v}\s*=\s*(\w+)\s*;", texte)
+            v = (d.group(1) or d.group(2)) if d else ""
+        if not v.isdigit():
+            return None
+        vues.add(int(v))
+    return vues.pop() if len(vues) == 1 else None
 
 
 _NOMBRE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -151,6 +173,8 @@ class MoniteurSerie(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.port_nom = ""
+        self.lire_vitesse_code = None  # fonction fournie par la fenêtre : vitesse de Serial.begin du projet
+        self.vitesse_code = None
         self.serie = QSerialPort(self)
         self.serie.readyRead.connect(self._lire)
         self.serie.errorOccurred.connect(self._erreur)
@@ -159,6 +183,10 @@ class MoniteurSerie(QWidget):
         self.vitesse = QComboBox()
         self.vitesse.addItems([str(v) for v in VITESSES])
         self.vitesse.setCurrentText("9600")
+        self.vitesse.currentTextChanged.connect(lambda _: self._montrer_ecart())
+        self.lbl_ecart = QLabel()
+        self.lbl_ecart.setStyleSheet("color: #f59e0b;")
+        self.lbl_ecart.hide()
         self.btn = QPushButton("Connecter")
         self.btn.setCheckable(True)
         self.btn.toggled.connect(self._basculer)
@@ -191,7 +219,7 @@ class MoniteurSerie(QWidget):
         btn_env.clicked.connect(self._envoyer)
 
         haut = QHBoxLayout()
-        for w in (self.lbl_port, QLabel("Baud :"), self.vitesse, self.btn, self.defil):
+        for w in (self.lbl_port, QLabel("Baud :"), self.vitesse, self.lbl_ecart, self.btn, self.defil):
             haut.addWidget(w)
         haut.addStretch()
         haut.addWidget(self.btn_traceur)
@@ -216,6 +244,24 @@ class MoniteurSerie(QWidget):
         self.port_nom = port
         self.lbl_port.setText(f"Port : {port or '—'}")
 
+    def caler_vitesse(self):
+        """Prend la vitesse de Serial.begin quand elle change dans le code ; signale un écart sinon."""
+        v = self.lire_vitesse_code() if self.lire_vitesse_code else None
+        if v and v != self.vitesse_code and not self.connecte:
+            if self.vitesse.findText(str(v)) < 0:
+                self.vitesse.addItem(str(v))
+            self.vitesse.setCurrentText(str(v))
+        self.vitesse_code = v
+        self._montrer_ecart()
+
+    def _montrer_ecart(self):
+        ecart = bool(self.vitesse_code) and self.vitesse.currentText() != str(self.vitesse_code)
+        if ecart:
+            self.lbl_ecart.setText(f"⚠ code : {self.vitesse_code}")
+            self.lbl_ecart.setToolTip(f"Ton programme utilise Serial.begin({self.vitesse_code}). Avec une autre "
+                                      "vitesse, le moniteur affiche des caractères illisibles.")
+        self.lbl_ecart.setVisible(ecart)
+
     def fermer(self):
         if self.serie.isOpen():
             self.serie.close()
@@ -234,11 +280,15 @@ class MoniteurSerie(QWidget):
             self._info("Aucun port sélectionné.")
             self.fermer()
             return
+        self.caler_vitesse()
         self.serie.setPortName(self.port_nom)
         self.serie.setBaudRate(int(self.vitesse.currentText()))
         if self.serie.open(QIODevice.OpenModeFlag.ReadWrite):
             self.btn.setText("Déconnecter")
             self._info(f"Connecté à {self.port_nom} ({self.vitesse.currentText()} bauds).")
+            if self.lbl_ecart.isVisible():
+                self._info(f"⚠ Ton code utilise Serial.begin({self.vitesse_code}) : choisis {self.vitesse_code} "
+                           "bauds, sinon le texte sera illisible.")
             self.etat_change.emit(True)
         else:
             self._info(f"Échec d'ouverture : {self.serie.errorString()}")

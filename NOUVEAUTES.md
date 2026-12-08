@@ -1,3 +1,31 @@
+## Nouveautés de la 1.12.0
+
+- **Contrôle des broches pour ESP32, ESP8266, Leonardo et Micro**. L'appli te signale :
+  - les GPIO 6 à 11, reliés à la mémoire flash : les utiliser fait planter la carte (alerte rouge, aussi dans la
+    fenêtre de téléversement) ;
+  - sur ESP32, les GPIO 34 à 39 utilisés en sortie (ce sont des entrées uniquement) ou avec INPUT_PULLUP (pas de
+    résistance de tirage interne) ;
+  - les broches lues au démarrage (GPIO 0, 2, 5, 12, 15 sur ESP32 ; D3, D4, D8 sur ESP8266) : un composant qui les
+    force au mauvais niveau empêche la carte de démarrer ;
+  - analogRead sur l'ADC2 de l'ESP32 alors que le Wi-Fi est actif (il ne fonctionne plus), ou sur une broche non
+    analogique ; sur ESP8266, A0 limitée à 1 V (module nu) ou 3,3 V (NodeMCU, D1 mini), jamais 5 V ;
+  - les noms D0 à D8 de l'ESP8266 sont compris ; sur Leonardo et Micro, les broches 0 et 1 sont celles de Serial1
+    (l'USB est séparé).
+  Les ESP32-S2, S3, C3… ne sont pas encore jugés, pour ne jamais donner d'alerte fausse.
+- **Contrôle des interruptions** (attachInterrupt), à chaque vérification :
+  - delay(), Serial.print ou une attente sur millis() dans la fonction d'interruption (la carte se bloque) ;
+  - variable modifiée dans l'interruption et lue ailleurs sans volatile ;
+  - broche sans interruption sur la carte choisie (ex. broche 5 sur Uno), ou attachInterrupt(0, …) écrit avec un
+    numéro d'interruption au lieu de digitalPinToInterrupt(broche) ;
+  - sur ESP32, fonction d'interruption sans IRAM_ATTR.
+- **Moniteur série à la bonne vitesse** : il prend tout seul la vitesse de Serial.begin(…) de ton projet (nombre,
+  #define ou constante). Si tu en choisis une autre, « ⚠ code : 115200 » s'affiche à côté pour expliquer les
+  caractères illisibles.
+- **Gestionnaire de bibliothèques** (Croquis > Bibliothèques…, Ctrl+Maj+I) : recherche par nom ou par composant,
+  fiche avec auteur, version et description, onglet « Installées » avec les mises à jour disponibles, installation
+  (avec les bibliothèques nécessaires), mise à jour et désinstallation. Les bibliothèques fournies avec une carte ne
+  peuvent pas être désinstallées.
+
 ## Nouveautés de la 1.11.0
 
 - **Contrôle des broches** à chaque vérification et avant chaque téléversement (Uno, Nano, Pro Mini, Mega ;
