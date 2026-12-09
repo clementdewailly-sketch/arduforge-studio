@@ -711,6 +711,8 @@ class PanneauAssistant(QWidget):
             total += len(code)
             marque = " ouvert=\"oui\"" if rel == c.get("courant") else ""
             parts.append(f"<fichier chemin=\"{rel}\"{marque}>\n{code}\n</fichier>")
+        if c.get("circuit"):
+            parts.append(f"<circuit_du_projet>\n{c['circuit']}\n</circuit_du_projet>")
         if c.get("console"):
             parts.append(f"<derniere_sortie_compilation>\n{c['console']}\n</derniere_sortie_compilation>")
         parts.append("</projet>")

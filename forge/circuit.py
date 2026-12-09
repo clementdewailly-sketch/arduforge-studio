@@ -1,0 +1,493 @@
+"""Circuit du projet : composants importés, liaisons avec la carte (lues dans le code ou choisies à la main)
+et contrôles avant de brancher (tensions, niveaux logiques, conflits, adresses I2C, consommation).
+
+Le circuit est rangé dans circuit.json, à côté du code. Rien n'est jamais modifié dans le code.
+"""
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import broches
+from .composants import BUS, PAR_ID, ROLES, SIGNAUX, VERS_CARTE, VERS_COMPOSANT, valider_fiche
+
+FICHIER = "circuit.json"
+RAILS = {"5V": 5.0, "3V3": 3.3, "EXT+": None}
+MASSES = ("GND", "EXT-")
+LIB_RAILS = {"5V": "5V", "3V3": "3,3 V", "GND": "GND", "EXT+": "Alim externe +", "EXT-": "Alim externe −"}
+BUDGET_5V = 450   # mA disponibles sur le 5V quand la carte est sur USB (500 mA moins la carte elle-même)
+
+# Bus par défaut de chaque carte (numéros de broche) : (SDA, SCL), (MOSI, MISO, SCK)
+_BUS = {
+    "Uno": ((18, 19), (11, 12, 13)), "Nano": ((18, 19), (11, 12, 13)), "Pro Mini": ((18, 19), (11, 12, 13)),
+    "Mega": ((20, 21), (51, 50, 52)), "Mega ADK": ((20, 21), (51, 50, 52)),
+    "Leonardo": ((2, 3), (16, 14, 15)), "Micro": ((2, 3), (16, 14, 15)),
+    "ESP32": ((21, 22), (23, 19, 18)), "ESP8266": ((4, 5), (13, 12, 14)),
+    "ESP32-S3": ((8, 9), (11, 13, 12)), "ESP32-C3": ((8, 9), (6, 5, 4)),
+}
+_RAIL_3V3_MAX = {"Uno": 50, "Nano": 50, "Mega": 50, "Mega ADK": 50, "Leonardo": 50, "Micro": 50}
+
+
+# ==========================================================================
+# La carte vue par le circuit
+# ==========================================================================
+def carte_circuit(fqbn: str) -> dict:
+    c = broches.carte(fqbn)
+    if not c:
+        return {"c": None, "nom": "", "logique": None, "i2c": None, "spi": None, "pins": list(range(0, 40))}
+    logique = 3.3 if c.get("gpio") or "8mhz" in (fqbn or "").lower() else 5.0
+    i2c, spi = _BUS.get(c["nom"], (None, None))
+    if c.get("existe"):
+        pins = sorted(c["existe"])
+    elif c.get("noms") and c.get("gpio"):
+        pins = sorted(set(c["noms"].values()))
+    else:
+        pins = list(range(0, c["max"] + 1))
+    return {"c": c, "nom": c["nom"], "logique": logique, "i2c": i2c, "spi": spi, "pins": pins}
+
+
+def libelle(n, cc: dict) -> str:
+    """Nom d'une broche tel qu'il est écrit sur la carte."""
+    if isinstance(n, str):
+        return LIB_RAILS.get(n, n)
+    c = cc["c"]
+    if not c:
+        return f"Broche {n}"
+    if c.get("gpio"):
+        d = next((k for k, v in (c.get("noms") or {}).items() if v == n and k.startswith("D")), None)
+        return f"{d} (GPIO {n})" if d else f"GPIO {n}"
+    if c["a0"] <= n < c["a0"] + c["nb_a"]:
+        return f"A{n - c['a0']}"
+    return f"D{n}"
+
+
+def peut_pwm(n: int, cc) -> bool:
+    c = cc["c"]
+    return True if not c or c.get("pwm") is None else n in c["pwm"]
+
+
+def peut_analogique(n: int, cc) -> bool:
+    c = cc["c"]
+    if not c:
+        return True
+    if "adc" in c:
+        return n in c["adc"]
+    return c["a0"] <= n < c["a0"] + c["nb_a"]
+
+
+# ==========================================================================
+# Fichier circuit.json
+# ==========================================================================
+def charger(dossier) -> dict:
+    try:
+        d = json.loads((Path(dossier) / FICHIER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"version": 1, "composants": []}
+    comps = []
+    for x in d.get("composants", []) if isinstance(d, dict) else []:
+        if not isinstance(x, dict) or not isinstance(x.get("uid"), str):
+            continue
+        if x.get("fiche"):  # fiche générée : on la repasse au filtre à chaque chargement
+            try:
+                x["fiche"] = valider_fiche(x["fiche"])
+            except ValueError:
+                continue
+        elif x.get("type") not in PAR_ID:
+            continue
+        x["liaisons"] = {str(k): v for k, v in (x.get("liaisons") or {}).items()
+                         if v is None or isinstance(v, int) or v in (*RAILS, *MASSES, "")}
+        x["nom"] = str(x.get("nom") or fiche_de(x)["court"])[:60]
+        comps.append(x)
+    return {"version": 1, "composants": comps}
+
+
+def enregistrer(dossier, circuit: dict):
+    (Path(dossier) / FICHIER).write_text(json.dumps(circuit, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def fiche_de(comp: dict) -> dict:
+    return comp.get("fiche") or PAR_ID[comp["type"]]
+
+
+def ajouter(circuit: dict, fiche: dict) -> dict:
+    n = 1
+    uids = {c["uid"] for c in circuit["composants"]}
+    while f"c{n}" in uids:
+        n += 1
+    meme = sum(1 for c in circuit["composants"] if fiche_de(c)["id"] == fiche["id"])
+    comp = {"uid": f"c{n}", "type": fiche["id"], "nom": fiche["court"] + (f" {meme + 1}" if meme else ""),
+            "liaisons": {}}
+    if fiche.get("source") == "claude":
+        comp["fiche"] = fiche
+        comp["verifie"] = False
+    circuit["composants"].append(comp)
+    return comp
+
+
+# ==========================================================================
+# Liaisons lues dans le code
+# ==========================================================================
+def _jetons(nom: str) -> set[str]:
+    morceaux = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", nom).upper().split("_")
+    return {m for m in morceaux if m}
+
+
+def _correspond(nom: str, mots: list[str]) -> bool:
+    j, haut = _jetons(nom), nom.upper()
+    return any(m in j or (len(m) >= 4 and m in haut) for m in mots)
+
+
+@dataclass
+class Lecture:
+    """Ce que le code dit des broches."""
+    auto: dict          # {uid: {broche du composant: numéro}}
+    utilisees: dict     # {numéro: [fonctions]} : broches employées par le code
+    tout: str
+
+
+def lire_code(fichiers: dict[str, str], circuit: dict, cc: dict) -> Lecture:
+    c = cc["c"]
+    textes = [broches._sans_commentaires(t) for f, t in fichiers.items()
+              if Path(f).suffix in (".ino", ".h", ".hpp", ".cpp", ".c")]
+    tout = "\n".join(textes)
+    valeurs = broches.constantes(tout)
+
+    def num(expr):
+        return broches.resoudre(expr, valeurs, c)
+
+    utilisees: dict[int, list[str]] = {}
+    for m in broches._APPEL.finditer(tout):
+        n = num(m.group(2))
+        if n is not None:
+            utilisees.setdefault(n, []).append(m.group(1) + (f" {m.group(3)}" if m.group(3) else ""))
+
+    pris = set()
+    for comp in circuit["composants"]:
+        pris |= {v for v in comp["liaisons"].values() if isinstance(v, int)}
+    auto: dict[str, dict] = {comp["uid"]: {} for comp in circuit["composants"]}
+
+    def libre(comp, nom_b):
+        return nom_b not in comp["liaisons"] and nom_b not in auto[comp["uid"]]
+
+    def poser(comp, nom_b, n):
+        if n is not None and n not in pris and libre(comp, nom_b):
+            auto[comp["uid"]][nom_b] = n
+            pris.add(n)
+
+    # 1. objets de bibliothèque : NewPing(TRIG, ECHO), DHT dht(2, DHT22), Servo.attach(9)…
+    servos = set()
+    for m in re.finditer(r"\bServo\s+([\w\s,\[\]]+);", tout):
+        servos |= {s.strip().split("[")[0] for s in m.group(1).split(",")}
+    attaches = [m.group(2) for m in re.finditer(r"\b(\w+)\s*\.\s*attach\s*\(\s*([^,()]+?)\s*[,)]", tout)
+                if m.group(1) in servos]
+    tableaux = {m.group(1): [x.strip() for x in m.group(2).split(",")]
+                for m in re.finditer(r"\b(\w+)\s*\[[^\]]*\]\s*=\s*\{([^}]*)\}", tout)}
+    consommes = set()  # positions des correspondances déjà attribuées
+    for comp in circuit["composants"]:
+        f = fiche_de(comp)
+        if f.get("bibliotheque") == "Servo" and attaches:
+            poser(comp, "Signal", num(attaches.pop(0)))
+        for nom_tab, noms_b in f.get("tableaux", {}).items():
+            for nom_b, expr in zip(noms_b, tableaux.get(nom_tab, [])):
+                poser(comp, nom_b, num(expr))
+        trouves = []
+        for motif in f.get("objets", []):
+            for m in re.finditer(motif, tout):
+                if (motif, m.start()) in consommes:
+                    continue
+                var = m.groupdict().get("var") or ""
+                indice = _correspond(var, f.get("noms_objets", [])) if f.get("noms_objets") else True
+                trouves.append((not indice, m.start(), motif, m))
+        for _, pos, motif, m in sorted(trouves, key=lambda x: (x[0], x[1]))[:1]:
+            consommes.add((motif, pos))
+            for nom_b, expr in m.groupdict().items():
+                if nom_b != "var" and expr:
+                    poser(comp, nom_b, num(expr))
+
+    # 2. noms des constantes : TRIG_PIN = 9, ledRouge = 6…
+    for comp in circuit["composants"]:
+        for nom_b, mots in fiche_de(comp).get("detect", {}).items():
+            if not libre(comp, nom_b):
+                continue
+            for nom_c in valeurs:
+                n = num(nom_c)
+                if nom_c != "LED_BUILTIN" and n is not None and n not in pris and _correspond(nom_c, mots):
+                    poser(comp, nom_b, n)
+                    break
+
+    # 3. une seule broche analogique (ou PWM) libre dans le code pour un seul composant qui en attend une
+    for role, fn in (("analogique", "analogRead"), ("pwm", "analogWrite")):
+        restants = [(comp, b["nom"]) for comp in circuit["composants"] for b in fiche_de(comp)["broches"]
+                    if b["role"] == role and not b.get("option") and libre(comp, b["nom"])]
+        code = [n for n, fns in utilisees.items() if n not in pris and any(x.startswith(fn) for x in fns)]
+        if len(restants) == 1 and len(code) == 1:
+            poser(*restants[0], code[0])
+
+    # 4. bus de la carte
+    for comp in circuit["composants"]:
+        for b in fiche_de(comp)["broches"]:
+            if b["role"] in ("sda", "scl") and cc["i2c"]:
+                auto[comp["uid"]].setdefault(b["nom"], cc["i2c"][b["role"] == "scl"])
+            elif b["role"] in ("mosi", "miso", "sck") and cc["spi"]:
+                auto[comp["uid"]].setdefault(b["nom"], cc["spi"][("mosi", "miso", "sck").index(b["role"])])
+    return Lecture(auto, utilisees, tout)
+
+
+# ==========================================================================
+# Liaisons effectives
+# ==========================================================================
+def plage(fiche, b):
+    return b.get("plage") or fiche.get("alim")
+
+
+def rail_auto(fiche: dict, b: dict, cc: dict) -> str:
+    if b["role"] == "alim_ext":
+        return "EXT+"
+    p = plage(fiche, b)
+    ordre = ["3V3", "5V"] if cc["logique"] == 3.3 else ["5V", "3V3"]
+    if not p:
+        return ordre[0]
+    for r in ordre:
+        if p[0] - 0.05 <= RAILS[r] <= p[1] + 0.05:
+            return r
+    return "EXT+"
+
+
+def liaisons(comp: dict, lecture: Lecture, cc: dict) -> dict:
+    """{broche du composant: cible} ; cible = numéro, rail ("5V", "GND"…) ou None (non reliée)."""
+    f = fiche_de(comp)
+    auto = lecture.auto.get(comp["uid"], {})
+    res = {}
+    for b in f["broches"]:
+        nom, role = b["nom"], b["role"]
+        if nom in comp["liaisons"]:
+            v = comp["liaisons"][nom]
+            res[nom] = v if v != "" else None
+        elif role in ("alim", "alim_ext"):
+            res[nom] = rail_auto(f, b, cc)
+        elif role == "masse":
+            res[nom] = "GND"
+        elif role == "libre":
+            res[nom] = None
+        else:
+            res[nom] = auto.get(nom)
+    return res
+
+
+def valeur_serie(v: str, cc) -> str:
+    if v == "led":
+        return "100 Ω" if cc["logique"] == 3.3 else "220 Ω"
+    return v
+
+
+# ==========================================================================
+# Contrôles
+# ==========================================================================
+@dataclass
+class Remarque:
+    niveau: str      # "grave" (risque pour le matériel), "attention" ou "info"
+    texte: str
+    uid: str = ""
+
+
+def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
+    res: list[Remarque] = []
+    c = cc["c"]
+    log = cc["logique"]
+    if circuit["composants"] and not c:
+        res.append(Remarque("info", "Carte non reconnue : les tensions et les broches ne sont pas contrôlées. "
+                                    "Choisis la carte dans le panneau Carte."))
+    occupation: dict[int, list] = {}
+    adresses: dict[int, list] = {}
+    conso = {"5V": 0, "3V3": 0}
+    externe = False
+    for comp in circuit["composants"]:
+        f, nom, uid = fiche_de(comp), comp["nom"], comp["uid"]
+        li = liaisons(comp, lecture, cc)
+        if f.get("source") == "claude" and not comp.get("verifie"):
+            res.append(Remarque("attention", f"{nom} : fiche proposée par Claude, à comparer avec la fiche "
+                                             "technique (datasheet) avant de brancher.", uid))
+        rail = next((li[b["nom"]] for b in f["broches"] if b["role"] == "alim" and li.get(b["nom"])), None)
+        v_comp = RAILS.get(rail) if rail else None
+        for b in f["broches"]:
+            cible, role, bn = li.get(b["nom"]), b["role"], b["nom"]
+            if role in ("alim", "alim_ext") and cible in RAILS:
+                externe |= cible == "EXT+"
+                p, v = plage(f, b), RAILS[cible]
+                if v is not None and p:
+                    if v > p[1] + 0.05:
+                        res.append(Remarque("grave", f"{nom} : {bn} sur {LIB_RAILS[cible]}, mais il supporte "
+                                                     f"{_v(p[1])} au plus. Il risque d'être détruit.", uid))
+                    elif v < p[0] - 0.05:
+                        res.append(Remarque("attention", f"{nom} : {bn} sur {LIB_RAILS[cible]}, il lui faut au "
+                                                         f"moins {_v(p[0])} pour fonctionner.", uid))
+                if cible in conso and role == "alim":
+                    conso[cible] += f.get("courant") or 0
+            elif role in ("alim", "alim_ext") and cible is None:
+                res.append(Remarque("info", f"{nom} : {bn} n'est pas alimentée.", uid))
+            if role == "masse" and cible is None:
+                res.append(Remarque("attention", f"{nom} : {bn} doit être reliée à la masse (GND).", uid))
+            if role not in SIGNAUX | BUS:
+                continue
+            if cible is None:
+                if not b.get("option"):
+                    res.append(Remarque("info", f"{nom} : {bn} ({ROLES[role].lower()}) n'a pas encore de broche. "
+                                                "Choisis-la, ou déclare-la dans le code.", uid))
+                continue
+            if not isinstance(cible, int):
+                res.append(Remarque("grave", f"{nom} : {bn} est un signal, pas une alimentation : ne la relie pas "
+                                             f"à {LIB_RAILS.get(cible, cible)}.", uid))
+                continue
+            lib = libelle(cible, cc)
+            if role not in BUS:
+                occupation.setdefault(cible, []).append((nom, bn, role))
+            # niveaux logiques
+            sortie = f.get("logique")
+            v_sortie = v_comp if sortie == "alim" else sortie
+            if log and role in VERS_CARTE and v_sortie and v_sortie > log + 0.3:
+                res.append(Remarque("grave", f"{nom} : {bn} envoie {_v(v_sortie)} sur {lib}, mais la carte "
+                                             f"{cc['nom']} ne supporte que {_v(log)}. Ajoute un pont diviseur "
+                                             "ou un adaptateur de niveau, ou alimente le module en 3,3 V s'il le "
+                                             "permet.", uid))
+            tol = f.get("tolere")
+            v_tol = v_comp if tol == "alim" else tol
+            if log and role in VERS_COMPOSANT and v_tol and log > v_tol + 0.3:
+                res.append(Remarque("attention", f"{nom} : {bn} accepte {_v(v_tol)} au plus et la carte envoie "
+                                                 f"{_v(log)} sur {lib}. Un pont diviseur ou un adaptateur de "
+                                                 "niveau le protège.", uid))
+            if log and f.get("vih") and role in VERS_COMPOSANT and log < f["vih"]:
+                res.append(Remarque("attention", f"{nom} : il lui faut {_v(f['vih'])} pour lire un « 1 » ; les "
+                                                 f"{_v(log)} de la carte peuvent ne pas suffire. Un adaptateur de "
+                                                 "niveau (74AHCT125) rend la liaison fiable.", uid))
+            # possibilités de la broche
+            if c and cible not in cc["pins"]:
+                res.append(Remarque("grave", f"{nom} : {lib} n'existe pas sur la carte {cc['nom']}.", uid))
+                continue
+            if role == "analogique" and not peut_analogique(cible, cc):
+                res.append(Remarque("attention", f"{nom} : {bn} a besoin d'une entrée analogique, {lib} n'en est "
+                                                 "pas une.", uid))
+            if role == "pwm" and not peut_pwm(cible, cc):
+                res.append(Remarque("attention", f"{nom} : {bn} a besoin du PWM (~), absent sur {lib}.", uid))
+            if c and cible in (c.get("flash") or ()):
+                res.append(Remarque("grave", f"{nom} : {lib} est reliée à la mémoire flash de la carte : "
+                                             "l'utiliser la fait planter.", uid))
+            if c and cible in (c.get("usb") or {}):
+                res.append(Remarque("grave", f"{nom} : {lib} est une ligne USB de la carte : l'utiliser coupe "
+                                             "le port USB (téléversement, moniteur).", uid))
+            if c and role in VERS_COMPOSANT - {"donnee"} and cible in (c.get("sans_sortie") or ()):
+                res.append(Remarque("grave", f"{nom} : {lib} est une entrée seulement, elle ne peut pas commander "
+                                             f"{bn}.", uid))
+            if c and cible in (c.get("demarrage") or {}):
+                res.append(Remarque("attention", f"{nom} : {lib} {c['demarrage'][cible]}.", uid))
+            if c and cible in (c.get("serie") or ()) and c.get("serie_nom", "Serial") == "Serial":
+                res.append(Remarque("attention", f"{nom} : {lib} sert à la liaison USB (Serial) : le "
+                                                 "téléversement et le moniteur série peuvent échouer.", uid))
+        for a in f.get("i2c", [])[:1]:  # adresse par défaut
+            adresses.setdefault(a, []).append(nom)
+    for n, qui in occupation.items():
+        if len(qui) > 1:
+            noms = ", ".join(f"{q[0]} ({q[1]})" for q in qui)
+            res.append(Remarque("grave", f"{libelle(n, cc)} est reliée à plusieurs composants : {noms}. Deux "
+                                         "sorties sur le même fil peuvent se court-circuiter ; donne une broche "
+                                         "à chacun."))
+    for a, qui in adresses.items():
+        if len(qui) > 1:
+            res.append(Remarque("attention", f"Adresse I2C 0x{a:02X} partagée par {' et '.join(qui)} : change "
+                                             "l'adresse de l'un des deux (cavalier ou soudure sur le module)."))
+    if conso["5V"] > BUDGET_5V:
+        res.append(Remarque("attention", f"Le 5V de la carte alimente environ {conso['5V']} mA de composants : "
+                                         f"au-delà de {BUDGET_5V} mA sur USB, prends une alimentation séparée "
+                                         "(masse commune)."))
+    m3 = _RAIL_3V3_MAX.get(cc["nom"])
+    if m3 and conso["3V3"] > m3:
+        res.append(Remarque("grave", f"La broche 3,3 V de la {cc['nom']} fournit environ {m3} mA ; les composants "
+                                     f"en demandent {conso['3V3']} mA. Utilise un régulateur 3,3 V séparé."))
+    if externe:
+        res.append(Remarque("info", "Alimentation externe : relie sa masse (−) au GND de la carte, sinon les "
+                                    "signaux n'ont pas de référence commune."))
+    # broches employées par le code sans composant
+    reliees = {v for comp in circuit["composants"] for v in liaisons(comp, lecture, cc).values() if isinstance(v, int)}
+    for n, fns in sorted(lecture.utilisees.items()):
+        if circuit["composants"] and n not in reliees and not (c and c.get("avr") and n == 13
+                                                              and "LED_BUILTIN" in lecture.tout):
+            res.append(Remarque("info", f"Le code utilise {libelle(n, cc)} ({fns[0].split()[0]}) mais aucun "
+                                        "composant du circuit n'y est relié."))
+    ordre = {"grave": 0, "attention": 1, "info": 2}
+    vus, uniques = set(), []
+    for r in res:
+        if r.texte not in vus:
+            vus.add(r.texte)
+            uniques.append(r)
+    return sorted(uniques, key=lambda r: ordre[r.niveau])
+
+
+def _v(x) -> str:
+    return f"{x:g} V".replace(".", ",")
+
+
+# ==========================================================================
+# Vers le schéma et le texte
+# ==========================================================================
+def cle_carte(cible) -> str:
+    return cible if isinstance(cible, str) else f"P{cible}"
+
+
+def vers_montage(circuit: dict, lecture: Lecture, cc: dict, compact: bool = False) -> dict:
+    """Description au format de montage.Schema (mêmes règles de dessin que l'Aide au montage).
+
+    compact : noms de broches seuls et composants plus étroits (panneau latéral).
+    """
+    composants, liens, externe = [], [], False
+    for comp in circuit["composants"]:
+        f, uid = fiche_de(comp), comp["uid"]
+        li = liaisons(comp, lecture, cc)
+        bornes = []
+        for i, b in enumerate(f["broches"]):
+            cible = li.get(b["nom"])
+            if cible is None and (b.get("option") or b["role"] == "libre"):
+                continue
+            cle = f"b{i}"
+            d = b["description"]
+            if compact:
+                bornes.append((cle, b["nom"]))
+            else:
+                bornes.append((cle, d if b["nom"].lower() in d.lower() else f"{b['nom']} · {d}" if d else b["nom"]))
+            if cible is not None:
+                externe |= cible in ("EXT+", "EXT-")
+                via = valeur_serie(b["serie"], cc) if b.get("serie") and isinstance(cible, int) else None
+                liens.append((cle_carte(cible), f"{uid}.{cle}", via))
+        rail = next((li[b["nom"]] for b in f["broches"] if b["role"] == "alim" and li.get(b["nom"]) in RAILS), None)
+        for genre, nom_b, val in f.get("tirages", []):
+            i = next((k for k, b in enumerate(f["broches"]) if b["nom"] == nom_b), None)
+            if i is not None and any(k == f"b{i}" for k, _ in bornes):
+                depart = (rail or ("3V3" if cc["logique"] == 3.3 else "5V")) if genre == "alim" else "GND"
+                liens.append((depart, f"{uid}.b{i}", val))
+        composants.append({"id": uid, "nom": comp["nom"], "broches": bornes})
+    if externe:
+        liens.append(("EXT-", "GND", None))
+    ordre = ["5V", "3V3", "GND"] + [f"P{n}" for n in sorted(set(cc["pins"]) | {
+        int(d[1:]) for d, _, _ in liens if d.startswith("P")})]
+    libelles = {f"P{n}": libelle(n, cc) for n in range(0, 100)} | {"3V3": "3,3 V"}
+    pwm = {f"P{n}" for n in range(0, 100) if cc["c"] and cc["c"].get("pwm") and n in cc["c"]["pwm"]}
+    return {"titre": "Circuit du projet", "composants": composants, "liaisons": liens, "ordre_carte": ordre,
+            "libelles": libelles, "pwm_cles": pwm, "titre_carte": f"Carte {cc['nom']}" if cc["nom"] else "Carte",
+            "materiel": [], "avertissements": [], **({"largeur_comp": 150} if compact else {})}
+
+
+def texte(circuit: dict, lecture: Lecture, cc: dict) -> str:
+    """Résumé lisible (assistant Claude, app iPhone)."""
+    if not circuit["composants"]:
+        return ""
+    lignes = [f"Circuit du projet (carte {cc['nom'] or 'non reconnue'}) :"]
+    for comp in circuit["composants"]:
+        f = fiche_de(comp)
+        li = liaisons(comp, lecture, cc)
+        parts = []
+        for b in f["broches"]:
+            cible = li.get(b["nom"])
+            if cible is None:
+                continue
+            via = f" via {valeur_serie(b['serie'], cc)}" if b.get("serie") and isinstance(cible, int) else ""
+            parts.append(f"{b['nom']} → {libelle(cible, cc)}{via}")
+        lignes.append(f"- {comp['nom']} ({f['nom']}) : " + ", ".join(parts))
+    return "\n".join(lignes)

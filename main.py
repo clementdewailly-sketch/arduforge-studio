@@ -18,6 +18,13 @@ def auto_test(app):
     doc = session.DocPartage("é😀")
     if cert.isNull() or cle.isNull() or doc.contenu() != "é😀":
         sys.exit(3)
+    from forge import circuit, composants  # circuit du projet : catalogue embarqué et contrôles
+    circ = {"version": 1, "composants": []}
+    circuit.ajouter(circ, composants.PAR_ID["hcsr04"])
+    cc = circuit.carte_circuit("esp32:esp32:esp32")
+    lec = circuit.lire_code({"a.ino": "#define ECHO 18\n#define TRIG 5"}, circ, cc)
+    if not any(r.niveau == "grave" for r in circuit.verifier(circ, lec, cc)):  # écho 5 V sur ESP32
+        sys.exit(6)
     # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
     srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
     cli = session.ClientSession(app)

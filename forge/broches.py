@@ -124,36 +124,49 @@ def carte(fqbn: str) -> dict | None:
     return None
 
 
-def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = None) -> list[Alerte]:
-    c = carte(fqbn)
-    textes = {f: _sans_commentaires(t) for f, t in fichiers.items() if Path(f).suffix in (".ino", ".h", ".hpp", ".cpp", ".c")}
-    tout = "\n".join(textes.values())
+def constantes(tout: str) -> dict[str, set[str]]:
+    """Noms de broches : #define LED 13, const int LED = 13, int led = 13 (jamais réaffecté).
 
-    # noms de broches : #define LED 13, const int LED = 13, int led = 13 (jamais réaffecté)
+    Un nom modifié ailleurs dans le programme reçoit un ensemble vide : sa valeur est inconnue.
+    """
     valeurs: dict[str, set[str]] = {}
     for m in _DEFINE.finditer(tout):
         valeurs.setdefault(m.group(1), set()).add(m.group(2))
     for m in _DECL.finditer(tout):
         valeurs.setdefault(m.group(1), set()).add(m.group(2))
-    for nom in list(valeurs):  # variable modifiée ailleurs dans le programme : on ne sait pas
+    for nom in list(valeurs):
         if len(re.findall(rf"\b{nom}\s*(?:=(?!=)|\+\+|--|[-+*/|&]=)", tout)) > 1 or \
                 re.search(rf"(?:\+\+|--)\s*{nom}\b", tout):
             valeurs[nom] = set()
+    return valeurs
 
-    def numero(expr: str, prof=0) -> int | None:
-        expr = expr.strip()
-        if expr.isdigit():
-            return int(expr)
-        if c and expr in c.get("noms", {}):
-            return c["noms"][expr]
-        if c and "a0" in c and re.fullmatch(r"A\d{1,2}", expr) and int(expr[1:]) < c["nb_a"]:
-            return c["a0"] + int(expr[1:])
-        if c and c.get("avr") and expr == "LED_BUILTIN":
-            return 13
-        v = valeurs.get(expr)
-        if v and len(v) == 1 and prof < 4:
-            return numero(next(iter(v)), prof + 1)
-        return None
+
+def resoudre(expr: str, valeurs: dict, c: dict | None, prof: int = 0) -> int | None:
+    """Numéro de broche d'une expression (13, A0, D5, LED_BUILTIN, nom constant) ; None si inconnu."""
+    expr = expr.strip()
+    if expr.isdigit():
+        return int(expr)
+    if c and expr in c.get("noms", {}):
+        return c["noms"][expr]
+    if c and "a0" in c and re.fullmatch(r"A\d{1,2}", expr) and int(expr[1:]) < c["nb_a"]:
+        return c["a0"] + int(expr[1:])
+    if c and c.get("avr") and expr == "LED_BUILTIN":
+        return 13
+    v = valeurs.get(expr)
+    if v and len(v) == 1 and prof < 4:
+        return resoudre(next(iter(v)), valeurs, c, prof + 1)
+    return None
+
+
+def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = None) -> list[Alerte]:
+    c = carte(fqbn)
+    textes = {f: _sans_commentaires(t) for f, t in fichiers.items() if Path(f).suffix in (".ino", ".h", ".hpp", ".cpp", ".c")}
+    tout = "\n".join(textes.values())
+
+    valeurs = constantes(tout)
+
+    def numero(expr: str) -> int | None:
+        return resoudre(expr, valeurs, c)
 
     def nom_broche(n: int) -> str:
         if c and c.get("gpio"):

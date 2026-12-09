@@ -271,9 +271,15 @@ class FenetrePrincipale(QMainWindow):
         p.droits.connect(lambda i, d: self.srv_session.definir_droits(i, d))
         p.supprimer.connect(lambda mid: self.srv_session.supprimer_message(mid))
         self.d_session = self._dock("Session", "session", p, Qt.DockWidgetArea.RightDockWidgetArea)
+        from .circuit_ui import PanneauCircuit
+        self.panneau_circuit = PanneauCircuit(self._fichiers_projet, lambda: theme.get(self.r.value("theme")),
+                                              lambda: self.cb_carte.currentData() or "", self.r)
+        self.panneau_circuit.bibliotheque.connect(self._chercher_bibliotheque)
+        self.d_circuit = self._dock("Circuit", "circuit", self.panneau_circuit, Qt.DockWidgetArea.RightDockWidgetArea)
         self.splitDockWidget(self.d_carte, self.d_notes, Qt.Orientation.Vertical)
         self.tabifyDockWidget(self.d_notes, self.d_assistant)
         self.tabifyDockWidget(self.d_assistant, self.d_session)
+        self.tabifyDockWidget(self.d_session, self.d_circuit)
         self.d_assistant.raise_()
         self.resizeDocks([self.d_projets, self.d_carte], [300, 380], Qt.Orientation.Horizontal)
         self.resizeDocks([self.d_carte, self.d_notes], [280, 600], Qt.Orientation.Vertical)
@@ -330,7 +336,7 @@ class FenetrePrincipale(QMainWindow):
 
         m = mb.addMenu("&Affichage")
         for d in (self.d_projets, self.d_raccourcis, self.d_carte, self.d_notes, self.d_assistant, self.d_sortie,
-                  self.d_moniteur, self.d_recherche):
+                  self.d_moniteur, self.d_recherche, self.d_circuit):
             m.addAction(d.toggleViewAction())
         m.addSeparator()
         self._action("Apparence…", self.apparence, "Ctrl+Shift+A", m)
@@ -348,6 +354,7 @@ class FenetrePrincipale(QMainWindow):
         self.a_assistant = self._action("Assistant Claude", self.montrer_assistant, "Ctrl+L", m)
         self.a_raccourcis = self._action("Raccourcis de code", self.montrer_raccourcis, "Ctrl+J", m)
         self.a_montage = self._action("Aide au montage…", self.aide_montage, "Ctrl+M", m)
+        self.a_circuit = self._action("Circuit du projet", self.montrer_circuit, "Ctrl+Shift+K", m)
         self.a_session = self._action("Session à plusieurs", self.montrer_session, "Ctrl+Shift+S", m)
         self._action("App iPhone…", self.app_iphone, None, m)
         self._action("Paramètres…", self.parametres, "Ctrl+,", m)
@@ -367,13 +374,14 @@ class FenetrePrincipale(QMainWindow):
         tb.addAction(self.d_moniteur.toggleViewAction())
         tb.addAction(self.a_raccourcis)
         tb.addAction(self.a_montage)
+        tb.addAction(self.a_circuit)
         tb.addAction(self.a_session)
         tb.addAction(self.a_assistant)
         icones = {self.a_accueil: "⌂  Accueil", self.a_verifier: "✓   Vérifier", self.a_televerser: "↑   Téléverser",
                   self.a_arreter: "■   Arrêter", self.a_nouveau: "＋  Projet",
                   self.a_entete: "＋  Module", self.a_enreg: "Enregistrer",
                   self.a_assistant: "✦  Assistant", self.a_raccourcis: "{ }  Raccourcis",
-                  self.a_montage: "⚡  Montage", self.a_session: "👥  Session"}
+                  self.a_montage: "⚡  Montage", self.a_circuit: "◫  Circuit", self.a_session: "👥  Session"}
         for action, texte in icones.items():
             action.setIconText(texte)
         tb.widgetForAction(self.a_televerser).setObjectName("primaire")
@@ -404,6 +412,8 @@ class FenetrePrincipale(QMainWindow):
                               str(self.r.value("ondes_clic", True)).lower() != "false")
         self.console.couleurs = t
         self.moniteur.definir_theme(t)
+        if hasattr(self, "panneau_circuit"):
+            self.panneau_circuit.definir_theme(t)
         for i, ed in enumerate(self._editeurs()):
             ed.appliquer_theme(nom)
             ed.changer_police(taille, famille)
@@ -712,6 +722,7 @@ class FenetrePrincipale(QMainWindow):
             return
         self.r.setValue("dernier_projet", self.projet.nom)
         self.jauges.definir({})  # les jauges reviennent à la prochaine compilation de ce projet
+        self.panneau_circuit.definir_projet(self.projet.chemin)
         self.setWindowTitle(f"{self.projet.nom} — {NOM}")
         self.notes.blockSignals(True)
         self.notes.setPlainText(self.projet.meta.get("notes", ""))
@@ -1151,6 +1162,8 @@ class FenetrePrincipale(QMainWindow):
             self.console.ecrire(f"Contrôle des broches : {len(alertes)} remarque(s) (double-clic pour y aller).", "warn")
             for a in alertes:
                 self.console.ecrire(f"{a.fichier}:{a.ligne}: {'⚠ ' if a.grave else ''}{a.texte}", "warn")
+        for r in self.panneau_circuit.graves():  # le circuit dit : risque pour le matériel
+            self.console.ecrire(f"⚠ Circuit : {r}", "warn")
 
     def _afficher_memoire(self, mem: dict):
         self.jauges.definir(mem)
@@ -1199,6 +1212,7 @@ class FenetrePrincipale(QMainWindow):
         nom = self.cb_carte.currentText().split("  (")[0]
         cle = f"{self.projet.chemin}|{fqbn}|{port}"
         remarques = [f"{a.fichier}, ligne {a.ligne} : {a.texte}" for a in self._alertes_broches(fqbn) if a.grave]
+        remarques += [f"Circuit : {r}" for r in self.panneau_circuit.graves()]
         if alerte or remarques or cle not in self.checklist_ok:
             d = DialogueTeleversement(self.projet.nom, fqbn, nom, port, alerte, self, remarques)
             if not d.exec():
@@ -1544,10 +1558,21 @@ class FenetrePrincipale(QMainWindow):
             d.inserer_code.connect(self._inserer_exemple)
             d.ajouter_notes.connect(self._ajouter_notes)
             d.demander.connect(lambda txt: (self.montrer_assistant(), self.assistant.envoyer(txt)))
+            d.ajouter_circuit.connect(self._montage_vers_circuit)
         self._montage.definir_theme(theme.get(self.r.value("theme")))
         self._montage.show()
         self._montage.raise_()
         self._montage.activateWindow()
+
+    def montrer_circuit(self):
+        self.d_circuit.show()
+        self.d_circuit.raise_()
+        self.panneau_circuit.saisie.setFocus()
+
+    def _chercher_bibliotheque(self, nom):
+        self.installer_lib()
+        self._libs.recherche.setText(nom)
+        self._libs.chercher()
 
     def _inserer_exemple(self, code):
         ed = self.onglets.currentWidget()
@@ -1562,6 +1587,13 @@ class FenetrePrincipale(QMainWindow):
                 return
         self._inserer_code(code)
         self.toast.montrer("Code d'exemple inséré")
+
+    def _montage_vers_circuit(self, ids):
+        if not self._projet_requis():
+            return
+        self.panneau_circuit.ajouter_ids(ids)
+        self.montrer_circuit()
+        self.toast.montrer("Composants ajoutés au circuit du projet")
 
     def _ajouter_notes(self, texte):
         if not self._projet_requis():
@@ -1593,7 +1625,7 @@ class FenetrePrincipale(QMainWindow):
                 "fichiers": list(contenus), "contenus": contenus,
                 "courant": (ed.chemin.relative_to(self.projet.chemin).as_posix()
                             if ed and self.projet.chemin in ed.chemin.parents else None),
-                "console": self.console.toPlainText()[-4000:]}
+                "console": self.console.toPlainText()[-4000:], "circuit": self.panneau_circuit.texte()}
 
     def montrer_raccourcis(self):
         self.d_raccourcis.show()

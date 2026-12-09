@@ -363,14 +363,19 @@ void loop() {
 # --------------------------------------------------------------------------
 # Règles de la carte (Arduino Uno / Nano, AVR ATmega328P)
 # --------------------------------------------------------------------------
+VERS_CATALOGUE = {"led": ["led"], "bouton": ["bouton"], "pot": ["pot"], "servo": ["sg90"],
+                  "buzzer": ["buzzer_passif"], "ldr": ["ldr"], "dht22": ["dht22"], "hcsr04": ["hcsr04"],
+                  "lcd_i2c": ["lcd_i2c"], "relais": ["relais"], "l298n": ["l298n"], "transistor": ["tip120"]}
 PWM_UNO = {3, 5, 6, 9, 10, 11}
 INTERRUPTIONS_UNO = {2, 3}
 ORDRE_CARTE = ["5V", "3V3", "GND"] + [f"D{i}" for i in range(14)] + [f"A{i}" for i in range(6)]
 ORDRE_EXT = ["EXT+", "EXT-"]
 
-COULEURS_FILS = ["#f59e0b", "#3b82f6", "#22c55e", "#a855f7", "#06b6d4", "#ec4899", "#eab308", "#14b8a6"]
+COULEURS_FILS = ["#f59e0b", "#3b82f6", "#22c55e", "#a855f7", "#06b6d4", "#ec4899", "#eab308", "#14b8a6",
+                 "#84cc16", "#38bdf8", "#e879f9", "#fb7185"]
 NOMS_COULEURS = {"#ef4444": "rouge", "#f59e0b": "orange", "#3b82f6": "bleu", "#22c55e": "vert",
-                 "#a855f7": "violet", "#06b6d4": "cyan", "#ec4899": "rose", "#eab308": "jaune", "#14b8a6": "turquoise"}
+                 "#a855f7": "violet", "#06b6d4": "cyan", "#ec4899": "rose", "#eab308": "jaune", "#14b8a6": "turquoise",
+                 "#84cc16": "vert clair", "#38bdf8": "bleu clair", "#e879f9": "mauve", "#fb7185": "rose clair"}
 
 
 def _est_alim(p):
@@ -390,6 +395,8 @@ def _nom_broche(p, montage) -> str:
         cid, b = p.split(".", 1)
         comp = next(c for c in montage["composants"] if c["id"] == cid)
         return f"{comp['nom'].split(' (')[0]} · {dict(comp['broches'])[b]}"
+    if "libelles" in montage:  # circuit du projet : noms de broches de la carte choisie
+        return f"Carte {montage['libelles'].get(p, p)}"
     if p.startswith("D") and int(p[1:]) in PWM_UNO:
         return f"Arduino {p} (PWM ~)"
     return f"Arduino {p}"
@@ -457,7 +464,8 @@ def couleurs_reseaux(montage) -> dict:
     """{broche: couleur} : un réseau = une couleur (rouge = +, noir = masse, sinon une couleur distincte)."""
     _, _, res, en_ligne = reseaux(montage)
     couleurs, rang = {}, 0
-    ordre = sorted(res, key=lambda r: min(ORDRE_CARTE.index(b) if b in ORDRE_CARTE else 99 for b in r))
+    oc = montage.get("ordre_carte", ORDRE_CARTE)
+    ordre = sorted(res, key=lambda r: min(oc.index(b) if b in oc else 999 for b in r))
     for r in ordre:
         c = _couleur_reseau(r, rang)
         if c not in ("#ef4444", "noir"):
@@ -514,12 +522,22 @@ class Schema(QWidget):
     def definir(self, montage, t):
         self.montage, self.t = montage, t
         self._calcul = self._disposer()
-        self.setMinimumHeight(int(self._calcul["hauteur"]))
+        largeur = self.width() if self.isVisible() else self._calcul["largeur"]
+        self.setMinimumHeight(int(self._calcul["hauteur"] * min(1.0, largeur / self._calcul["largeur"])))
         self.updateGeometry()
         self.update()
 
     def sizeHint(self):
-        return QSize(760, int(self._calcul["hauteur"]) if self._calcul else 300)
+        return QSize(760, self.minimumHeight() if self._calcul else 300)
+
+    def resizeEvent(self, e):
+        """Schéma réduit dans un panneau étroit : la hauteur suit l'échelle (pas de grand vide en dessous)."""
+        super().resizeEvent(e)
+        if self._calcul:
+            h = int(self._calcul["hauteur"] * min(1.0, self.width() / self._calcul["largeur"]))
+            if h != self.minimumHeight():
+                self.setMinimumHeight(h)
+                self.updateGeometry()
 
     # --- disposition -------------------------------------------------------
     def _boites(self, colonne, haut, x, larg):
@@ -537,9 +555,10 @@ class Schema(QWidget):
         m = self.montage
         composants, _, res, en_ligne = reseaux(m)
         utilisees = {b for r in res for b in r} | set(en_ligne)
-        carte = [p for p in ORDRE_CARTE if p in utilisees]
+        carte = [p for p in m.get("ordre_carte", ORDRE_CARTE) if p in utilisees]
         ext = [p for p in ORDRE_EXT if p in utilisees]
-        gauche = [("Arduino Uno", "carte", [(p, p) for p in carte])]
+        libelles = m.get("libelles", {})
+        gauche = [(m.get("titre_carte", "Arduino Uno"), "carte", [(p, libelles.get(p, p)) for p in carte])]
         if ext:
             gauche.append(("Alim externe", "ext", [(p, {"EXT+": "+", "EXT-": "−"}[p]) for p in ext]))
         droite = [(c["nom"], "resistance" if c["id"].startswith("_r") else "comp",
@@ -548,7 +567,8 @@ class Schema(QWidget):
         x_couloir = self.X_GAUCHE + 30
         x_comp = x_couloir + max(0, n - 1) * self.PAS + self.ZONE_R
         b_g, pos_g, bas_g = self._boites(gauche, 24, 16, self.X_GAUCHE - 16)  # broches gauches : y ≡ 0 (mod 24)
-        b_d, pos_d, bas_d = self._boites(droite, 36, x_comp, 250)                # broches droites : y ≡ 12 (mod 24)
+        lc = m.get("largeur_comp", 250)
+        b_d, pos_d, bas_d = self._boites(droite, 36, x_comp, lc)                 # broches droites : y ≡ 12 (mod 24)
 
         # branches de chaque réseau : (y, côté) ; côté -1 = broche de gauche, +1 = broche de droite
         def y_de(b):
@@ -563,7 +583,7 @@ class Schema(QWidget):
         lanes = {k: x_couloir + rang * self.PAS for rang, k in enumerate(ordre)}
         return {"pos_g": pos_g, "pos_d": pos_d, "boites": b_g + b_d, "branches": branches, "lanes": lanes,
                 "res": res, "en_ligne": en_ligne, "x_comp": x_comp, "composants": composants,
-                "hauteur": max(bas_g, bas_d) + 24, "largeur": x_comp + 250 + 16}
+                "hauteur": max(bas_g, bas_d) + 24, "largeur": x_comp + lc + 16, "lc": lc}
 
     @staticmethod
     def _cout(a, b):
@@ -590,8 +610,18 @@ class Schema(QWidget):
         """Ordre des troncs (gauche → droite) qui minimise le coût : programmation dynamique sur les sous-ensembles."""
         n = len(branches)
         c = [[self._cout(branches[i], branches[j]) if i != j else 0 for j in range(n)] for i in range(n)]
-        if n > 12:  # garde-fou (aucun montage n'en a autant)
-            return list(range(n))
+        if n > 12:  # grand circuit : ordre par hauteur, puis échanges de voisins tant que ça améliore
+            ordre = sorted(range(n), key=lambda k: min(y for y, _, _ in branches[k]))
+            for _ in range(n):
+                change = False
+                for i in range(n - 1):
+                    a, b = ordre[i], ordre[i + 1]
+                    if c[b][a] < c[a][b]:
+                        ordre[i], ordre[i + 1] = b, a
+                        change = True
+                if not change:
+                    break
+            return ordre
         meilleur = {0: (0, [])}
         for masque in range(1 << n):
             if masque not in meilleur:
@@ -636,16 +666,17 @@ class Schema(QWidget):
                        fm.elidedText(titre, Qt.TextElideMode.ElideRight, int(r.width() - 20)))
             p.setFont(police)
 
+        pwm = self.montage.get("pwm_cles")
         for cle, (y, lib) in c["pos_g"].items():
-            if cle.startswith("D") and int(cle[1:]) in PWM_UNO:
+            if (cle in pwm) if pwm is not None else (cle.startswith("D") and int(cle[1:]) in PWM_UNO):
                 lib += " ~"
             p.setPen(QColor("#ffffff" if sombre else t["texte"]))
             p.drawText(QRectF(self.X_GAUCHE - 140, y - 10, 128, 20),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, lib)
         for cle, (y, lib) in c["pos_d"].items():
             p.setPen(QColor(t["texte"]))
-            p.drawText(QRectF(c["x_comp"] + 12, y - 10, 232, 20), Qt.AlignmentFlag.AlignVCenter,
-                       fm.elidedText(lib, Qt.TextElideMode.ElideRight, 230))
+            p.drawText(QRectF(c["x_comp"] + 12, y - 10, c["lc"] - 18, 20), Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(lib, Qt.TextElideMode.ElideRight, int(c["lc"] - 20)))
 
         couleurs = couleurs_reseaux(self.montage)
         masse = "#d4d4d8" if sombre else "#18181b"
@@ -904,6 +935,7 @@ class DialogueMontage(QDialog):
     inserer_code = Signal(str)
     ajouter_notes = Signal(str)
     demander = Signal(str)
+    ajouter_circuit = Signal(list)
 
     def __init__(self, t, fichiers_fn, fqbn_fn, parent=None):
         super().__init__(parent)
@@ -957,12 +989,15 @@ class DialogueMontage(QDialog):
         b_code.clicked.connect(lambda: self.inserer_code.emit(self.courant["code"]))
         b_notes = QPushButton("Ajouter aux notes du projet")
         b_notes.clicked.connect(lambda: self.ajouter_notes.emit(texte_montage(self.courant)))
+        b_circuit = QPushButton("Ajouter au circuit du projet")
+        b_circuit.setToolTip("Ajoute ces composants au panneau Circuit, reliés d'après ton code")
+        b_circuit.clicked.connect(lambda: self.ajouter_circuit.emit(VERS_CATALOGUE.get(self.courant["id"], [])))
         b_claude = QPushButton("✦ Demander à Claude")
         b_claude.clicked.connect(lambda: self.demander.emit(
             "Aide-moi à réaliser ce montage sur ma carte et vérifie qu'il est sans danger pour la carte et les "
             "composants. Adapte le code d'exemple à mon projet si c'est utile.\n\n" + texte_montage(self.courant)))
         boutons = QHBoxLayout()
-        for b in (b_code, b_notes, b_claude):
+        for b in (b_code, b_notes, b_circuit, b_claude):
             boutons.addWidget(b)
         boutons.addStretch()
 

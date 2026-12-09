@@ -49,6 +49,22 @@ def _fichiers(fichiers: dict[str, Path], t, projet=None) -> list[dict]:
     return res
 
 
+def _circuit(p) -> str:
+    """Résumé du circuit (composants et liaisons) pour le consulter à côté de la plaque d'essai."""
+    from . import circuit as C
+    try:
+        circ = C.charger(p.chemin)
+        if not circ["composants"]:
+            return ""
+        fichiers = {str(f): f.read_text(encoding="utf-8", errors="replace") for f in p.fichiers()}
+        cc = C.carte_circuit(p.meta.get("fqbn", ""))
+        lec = C.lire_code(fichiers, circ, cc)
+        graves = [r.texte for r in C.verifier(circ, lec, cc) if r.niveau == "grave"]
+        return C.texte(circ, lec, cc) + "".join(f"\n⚠ {g}" for g in graves)
+    except Exception:  # le résumé ne doit jamais empêcher l'app de se mettre à jour
+        return ""
+
+
 def donnees(racine, t: dict) -> dict:
     projets = []
     for p in lister_projets(racine):
@@ -60,7 +76,7 @@ def donnees(racine, t: dict) -> dict:
             dc = m["derniere_compilation"]
             etat = ("✓ Compilé" if dc.get("ok") else "✗ Erreur de compilation") + f" le {_quand(dc.get('date'))}"
         projets.append({"nom": p.nom, "description": m.get("description", ""), "carte": m.get("fqbn", ""),
-                        "notes": m.get("notes", ""), "etat": etat,
+                        "notes": m.get("notes", ""), "etat": etat, "circuit": _circuit(p),
                         "fichiers": _fichiers({f.relative_to(p.chemin).as_posix(): f for f in p.fichiers()}, t, p)})
     modules = []
     for mo in lister_modules(racine):
@@ -173,6 +189,7 @@ function vueConteneur(genre, nom) {
   let h = ligneEtat() + `<div class=grand>${esc(o.nom)}</div><div class=info>${esc(o.description) || 'Pas de description.'}`;
   if (genre === 'p') h += `<div class=meta><span class=puce>${esc(o.carte || 'carte non choisie')}</span>${o.etat ? `<span>${esc(o.etat)}</span>` : ''}</div>`;
   h += '</div>';
+  if (o.circuit) h += `<div class=section>Circuit</div><div class=notes>${esc(o.circuit)}</div>`;
   if (o.notes) h += `<div class=section>Notes</div><div class=notes>${esc(o.notes)}</div>`;
   for (const g of ['Programme', 'Modules', 'Autres fichiers']) {
     const fs = o.fichiers.filter(x => x.groupe === g); if (!fs.length) continue;

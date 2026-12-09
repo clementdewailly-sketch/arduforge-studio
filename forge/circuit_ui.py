@@ -1,0 +1,521 @@
+"""Panneau « Circuit » : les composants du projet, leurs liaisons avec la carte et le schéma, en direct."""
+import html
+import json
+import re
+
+from PySide6.QtCore import QStringListModel, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QComboBox, QCompleter, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+
+from . import circuit as C
+from . import composants as K
+from .montage import Schema
+
+ORANGE = "#f59e0b"
+SUGGESTIONS = ["led", "bouton", "pot", "sg90", "hcsr04", "dht22", "oled", "relais"]
+
+
+class _Liste(QComboBox):
+    """Liste déroulante qui ne change pas de valeur à la molette (on fait défiler le panneau sans risque)."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+class CarteComposant(QFrame):
+    change = Signal()
+    retirer = Signal(str)
+    bibliotheque = Signal(str)
+
+    def __init__(self, comp: dict, t: dict, parent=None):
+        super().__init__(parent)
+        self.comp, self.t = comp, t
+        self.fiche = C.fiche_de(comp)
+        self.listes: dict[str, QComboBox] = {}
+        self.setObjectName("carteComposant")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(6)
+
+        haut = QHBoxLayout()
+        self.titre = QLineEdit(comp["nom"], frame=False)
+        self.titre.setObjectName("titreComposant")
+        self.titre.setToolTip("Nom dans ce projet (clique pour le changer)")
+        self.titre.editingFinished.connect(self._renommer)
+        haut.addWidget(self.titre, 1)
+        sous = QLabel(self.fiche["nom"] if self.fiche["nom"] != comp["nom"] else self.fiche["categorie"])
+        sous.setStyleSheet(f"color:{t['texte3']}")
+        haut.addWidget(sous)
+        b_x = QToolButton(text="✕", toolTip="Retirer du circuit")
+        b_x.clicked.connect(lambda: self.retirer.emit(comp["uid"]))
+        haut.addWidget(b_x)
+        v.addLayout(haut)
+
+        self.bandeau = None
+        if self.fiche.get("source") == "claude" and not comp.get("verifie"):
+            self.bandeau = bandeau = QFrame()
+            bandeau.setStyleSheet(f"background:{ORANGE}; border-radius:6px")
+            h = QHBoxLayout(bandeau)
+            h.setContentsMargins(8, 6, 8, 6)
+            lb = QLabel("Fiche proposée par Claude : compare broches et tensions avec la fiche technique "
+                        "(datasheet) avant de brancher.", wordWrap=True)
+            lb.setStyleSheet("color:#1c1917")
+            h.addWidget(lb, 1)
+            ok = QPushButton("J'ai vérifié")
+            ok.setStyleSheet("color:#1c1917; background:#fde68a; border:none; padding:4px 10px; border-radius:4px")
+            ok.clicked.connect(self._verifie)
+            h.addWidget(ok)
+            v.addWidget(bandeau)
+
+        if self.fiche["description"]:
+            d = QLabel(self.fiche["description"], wordWrap=True)
+            d.setStyleSheet(f"color:{t['texte2']}")
+            v.addWidget(d)
+        infos = []
+        if self.fiche.get("alim"):
+            a, b = self.fiche["alim"]
+            infos.append(f"Alimentation {C._v(a)} à {C._v(b)}")
+        if self.fiche.get("courant"):
+            infos.append(f"≈ {self.fiche['courant']} mA")
+        if self.fiche.get("i2c"):
+            infos.append("I2C " + " ou ".join(f"0x{x:02X}" for x in self.fiche["i2c"]))
+        if infos:
+            i = QLabel("  ·  ".join(infos))
+            i.setStyleSheet(f"color:{t['texte3']}; font-size:8.5pt")
+            v.addWidget(i)
+
+        grille = QGridLayout()
+        grille.setHorizontalSpacing(10)
+        grille.setVerticalSpacing(4)
+        for r, b in enumerate(self.fiche["broches"]):
+            nom = QLabel(f"<b>{html.escape(b['nom'])}</b>")
+            nom.setToolTip(b["description"])
+            role = QLabel(K.ROLES[b["role"]] + (" (facultative)" if b.get("option") else ""))
+            role.setStyleSheet(f"color:{t['texte3']}; font-size:8.5pt")
+            liste = _Liste()
+            liste.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.listes[b["nom"]] = liste
+            liste.currentIndexChanged.connect(lambda _, nb=b["nom"], li=liste: self._choisi(nb, li))
+            grille.addWidget(nom, r, 0)
+            grille.addWidget(role, r, 1)
+            grille.addWidget(liste, r, 2)
+        grille.setColumnStretch(2, 1)
+        v.addLayout(grille)
+
+        if self.fiche["dangers"]:
+            dg = QLabel("<br>".join(f"⚠ {html.escape(x)}" for x in self.fiche["dangers"]), wordWrap=True)
+            dg.setStyleSheet(f"color:{t['erreur']}")
+            v.addWidget(dg)
+        if self.fiche["conseils"] or self.fiche.get("bibliotheque"):
+            self.b_conseils = QToolButton(text="Conseils de branchement ▸", checkable=True)
+            self.b_conseils.setStyleSheet("border:none; text-align:left")
+            self.conseils = QLabel("<br>".join(f"• {html.escape(x)}" for x in self.fiche["conseils"]), wordWrap=True)
+            self.conseils.setStyleSheet(f"color:{t['texte2']}")
+            self.conseils.hide()
+            self.b_conseils.toggled.connect(self._basculer_conseils)
+            ligne = QHBoxLayout()
+            ligne.addWidget(self.b_conseils)
+            ligne.addStretch()
+            if self.fiche.get("bibliotheque"):
+                bl = QPushButton(f"Bibliothèque « {self.fiche['bibliotheque']} »")
+                bl.setToolTip("Ouvrir le gestionnaire de bibliothèques sur ce nom")
+                bl.clicked.connect(lambda: self.bibliotheque.emit(self.fiche["bibliotheque"]))
+                ligne.addWidget(bl)
+            v.addLayout(ligne)
+            v.addWidget(self.conseils)
+
+    def _basculer_conseils(self, ouvert):
+        self.conseils.setVisible(ouvert)
+        self.b_conseils.setText("Conseils de branchement " + ("▾" if ouvert else "▸"))
+
+    def _renommer(self):
+        nom = self.titre.text().strip()[:60]
+        if nom and nom != self.comp["nom"]:
+            self.comp["nom"] = nom
+            self.change.emit()
+
+    def _verifie(self):
+        self.comp["verifie"] = True
+        if self.bandeau:
+            self.bandeau.hide()
+        self.change.emit()
+
+    def maj(self, lecture, cc):
+        """Remplit les listes (valeur choisie, ou « Auto » avec ce que le code indique)."""
+        effectives = C.liaisons(self.comp, lecture, cc)
+        auto_comp = dict(self.comp, liaisons={})
+        auto = C.liaisons(auto_comp, lecture, cc)
+        for b in self.fiche["broches"]:
+            liste = self.listes[b["nom"]]
+            liste.blockSignals(True)
+            liste.clear()
+            a = auto.get(b["nom"])
+            if b["role"] in K.SIGNAUX:
+                txt = f"Auto · {C.libelle(a, cc)} (code)" if a is not None else "Auto · pas trouvée dans le code"
+            else:
+                txt = f"Auto · {C.libelle(a, cc)}" if a is not None else "Auto · non reliée"
+            liste.addItem(txt, "auto")
+            for cible, lib in self._choix(b, cc):
+                liste.addItem(lib, cible)
+            if b["nom"] in self.comp["liaisons"]:
+                v = self.comp["liaisons"][b["nom"]]
+                i = liste.findData(v if v is not None else "")
+                liste.setCurrentIndex(max(0, i))
+            else:
+                liste.setCurrentIndex(0)
+            cible = effectives.get(b["nom"])
+            liste.setToolTip(f"{b['nom']} → {C.libelle(cible, cc) if cible is not None else 'non reliée'}")
+            liste.blockSignals(False)
+
+    @staticmethod
+    def _choix(b, cc):
+        if b["role"] in ("alim", "alim_ext"):
+            return [("5V", "5V"), ("3V3", "3,3 V"), ("EXT+", "Alimentation externe +"), ("", "Non reliée")]
+        if b["role"] == "masse":
+            return [("GND", "GND"), ("EXT-", "Alimentation externe −"), ("", "Non reliée")]
+        res = [("", "Non reliée")]
+        c = cc["c"]
+        for n in cc["pins"]:
+            tags = []
+            if c and n in (c.get("flash") or ()):
+                tags.append("⚠ flash")
+            elif c and n in (c.get("usb") or {}):
+                tags.append("⚠ USB")
+            if C.peut_analogique(n, cc) and c:
+                tags.append("analogique")
+            if c and c.get("pwm") and n in c["pwm"]:
+                tags.append("PWM ~")
+            res.append((n, C.libelle(n, cc) + (f"   {' · '.join(tags)}" if tags else "")))
+        return res
+
+    def _choisi(self, nom_b, liste):
+        v = liste.currentData()
+        if v == "auto":
+            self.comp["liaisons"].pop(nom_b, None)
+        else:
+            self.comp["liaisons"][nom_b] = v
+        self.change.emit()
+
+
+class DialogueSchema(QDialog):
+    """Schéma du circuit en grand (fenêtre redimensionnable)."""
+
+    def __init__(self, montage, t, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Circuit du projet")
+        self.resize(980, 760)
+        zone = QScrollArea(widgetResizable=True)
+        self.schema = Schema()
+        self.schema.definir(montage, t)
+        zone.setWidget(self.schema)
+        v = QVBoxLayout(self)
+        v.addWidget(zone)
+
+    def maj(self, montage, t):
+        self.schema.definir(montage, t)
+
+
+class PanneauCircuit(QWidget):
+    changement = Signal()
+    bibliotheque = Signal(str)
+
+    def __init__(self, fichiers_fn, theme_fn, fqbn_fn, reglages, parent=None):
+        super().__init__(parent)
+        self.fichiers_fn, self.theme_fn, self.fqbn_fn, self.reglages = fichiers_fn, theme_fn, fqbn_fn, reglages
+        self.dossier = None
+        self.circuit = {"version": 1, "composants": []}
+        self.fqbn = ""
+        self.cc = C.carte_circuit("")
+        self.lecture = C.Lecture({}, {}, "")
+        self.remarques: list = []
+        self._empreinte = None
+        self._requete = None
+        self.grand: DialogueSchema | None = None
+        self.cartes: list[CarteComposant] = []
+
+        self.saisie = QLineEdit(placeholderText="Ajouter un composant : HC-SR04, servo, écran OLED, DHT22…",
+                                clearButtonEnabled=True)
+        noms = sorted({f["court"] for f in K.CATALOGUE} | {f["nom"] for f in K.CATALOGUE})
+        self.completeur = QCompleter(QStringListModel(noms), self)
+        self.completeur.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.completeur.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.saisie.setCompleter(self.completeur)
+        self.saisie.returnPressed.connect(self._ajouter_saisie)
+        self.completeur.activated.connect(lambda _: QTimer.singleShot(0, self._ajouter_saisie))
+        b_aj = QPushButton("Ajouter")
+        b_aj.clicked.connect(self._ajouter_saisie)
+        ligne = QHBoxLayout()
+        ligne.addWidget(self.saisie, 1)
+        ligne.addWidget(b_aj)
+
+        self.propositions = QWidget()
+        self.l_prop = QHBoxLayout(self.propositions)
+        self.l_prop.setContentsMargins(0, 0, 0, 0)
+        self.propositions.hide()
+
+        self.etat = QLabel(wordWrap=True)
+        self.etat.setObjectName("discret")
+        self.etat.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self.alertes = QLabel(wordWrap=True, textFormat=Qt.TextFormat.RichText)
+        self.alertes.setObjectName("alertesCircuit")
+        self.alertes.hide()
+
+        self.schema = Schema()
+        self.b_grand = QPushButton("⤢ Grand format")
+        self.b_grand.clicked.connect(self._grand_format)
+        barre = QHBoxLayout()
+        self.resume = QLabel()
+        self.resume.setObjectName("discret")
+        barre.addWidget(self.resume, 1)
+        barre.addWidget(self.b_grand)
+
+        self.vide = QLabel(wordWrap=True, textFormat=Qt.TextFormat.RichText)
+        self.vide.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.chips = QWidget()
+        hc = QHBoxLayout(self.chips)
+        hc.setContentsMargins(0, 0, 0, 0)
+        for i in SUGGESTIONS[:5]:
+            b = QPushButton(K.PAR_ID[i]["court"])
+            b.clicked.connect(lambda _, i=i: self.ajouter(K.PAR_ID[i]))
+            hc.addWidget(b)
+        hc.addStretch()
+
+        self.liste = QVBoxLayout()
+        self.liste.setSpacing(10)
+        contenu = QWidget()
+        vc = QVBoxLayout(contenu)
+        vc.setContentsMargins(0, 0, 4, 0)
+        vc.addWidget(self.vide)
+        vc.addWidget(self.chips)
+        vc.addWidget(self.alertes)
+        vc.addLayout(barre)
+        vc.addWidget(self.schema)
+        vc.addLayout(self.liste)
+        vc.addStretch()
+        self.zone = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        self.zone.setWidget(contenu)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(8, 8, 8, 8)
+        v.addLayout(ligne)
+        v.addWidget(self.propositions)
+        v.addWidget(self.etat)
+        v.addWidget(self.zone, 1)
+
+        self.minuteur = QTimer(self, interval=700, timeout=self.rafraichir)
+        self.minuteur.start()
+        self._reconstruire()
+
+    # ------------------------------------------------------------------ projet et carte
+    def definir_projet(self, dossier):
+        self.dossier = dossier
+        self.circuit = C.charger(dossier) if dossier else {"version": 1, "composants": []}
+        self._empreinte = None
+        self._reconstruire()
+
+    def definir_theme(self, t):
+        self._empreinte = None
+        self._reconstruire()
+
+    # ------------------------------------------------------------------ ajout
+    def ajouter(self, fiche: dict):
+        if not self.dossier:
+            QMessageBox.information(self, "Circuit", "Ouvre d'abord un projet.")
+            return
+        C.ajouter(self.circuit, fiche)
+        self.saisie.clear()
+        self.propositions.hide()
+        self.etat.clear()
+        self._enregistrer()
+        self._reconstruire()
+        QTimer.singleShot(50, lambda: self.zone.verticalScrollBar().setValue(self.zone.verticalScrollBar().maximum()))
+
+    def _ajouter_saisie(self):
+        texte = self.saisie.text().strip()
+        if not texte:
+            return
+        fiche = K.trouver(texte)
+        if fiche:
+            self.ajouter(fiche)
+            return
+        self._proposer(texte)
+
+    def _proposer(self, texte):
+        while self.l_prop.count():
+            w = self.l_prop.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        res = K.chercher(texte, 4)
+        if res:
+            self.l_prop.addWidget(QLabel("Tu voulais dire :"))
+            for _, f in res:
+                b = QPushButton(f["court"], toolTip=f["nom"])
+                b.clicked.connect(lambda _, f=f: self.ajouter(f))
+                self.l_prop.addWidget(b)
+        b = QPushButton(f"✦ Demander à Claude la fiche de « {texte[:30]} »")
+        b.setToolTip("Claude propose les broches et les recommandations ; la fiche reste marquée « à vérifier ».")
+        b.clicked.connect(lambda: self._demander_claude(texte))
+        self.l_prop.addWidget(b)
+        self.l_prop.addStretch()
+        self.propositions.show()
+
+    # ------------------------------------------------------------------ fiche par Claude
+    def _demander_claude(self, nom):
+        from .assistant import MODELE_DEFAUT, Requete, lire_cle
+        cle = lire_cle()
+        if not cle:
+            QMessageBox.information(self, "Fiche par Claude",
+                                    "Il faut une clé API Anthropic : Outils > Paramètres. Les composants du "
+                                    "catalogue, eux, fonctionnent sans clé.")
+            return
+        if self._requete and self._requete.isRunning():
+            return
+        self._tampon = ""
+        self.etat.setText(f"Claude rédige la fiche de « {nom} »…")
+        self.propositions.hide()
+        modele = self.reglages.value("modele", MODELE_DEFAUT) if self.reglages else MODELE_DEFAUT
+        self._requete = Requete(cle, modele, K.SYSTEME_FICHE,
+                                [{"role": "user", "content": f"Composant : {nom[:120]}"}], self)
+        self._requete.morceau.connect(lambda m: setattr(self, "_tampon", self._tampon + m))
+        self._requete.fini.connect(lambda: self._fiche_recue(nom))
+        self._requete.erreur.connect(lambda e: self.etat.setText(e))
+        self._requete.start()
+
+    def _fiche_recue(self, nom):
+        m = re.search(r"\{.*\}", self._tampon, re.S)
+        try:
+            d = json.loads(m.group()) if m else None
+            if isinstance(d, dict) and d.get("erreur"):
+                self.etat.setText(f"Claude ne connaît pas de composant nommé « {nom} ». Vérifie l'orthographe "
+                                  "ou la référence exacte (souvent écrite sur la puce).")
+                return
+            fiche = K.valider_fiche(d)
+        except (ValueError, TypeError):
+            self.etat.setText("La réponse de Claude n'a pas pu être lue. Réessaie dans un instant.")
+            return
+        self.etat.setText("")
+        self.ajouter(fiche)
+
+    # ------------------------------------------------------------------ mise à jour
+    def _enregistrer(self):
+        if self.dossier:
+            try:
+                C.enregistrer(self.dossier, self.circuit)
+            except OSError as e:
+                self.etat.setText(f"Impossible d'enregistrer le circuit : {e}")
+        self._empreinte = None
+        self.changement.emit()
+
+    def _retirer(self, uid):
+        comp = next((c for c in self.circuit["composants"] if c["uid"] == uid), None)
+        if comp and QMessageBox.question(self, "Retirer", f"Retirer « {comp['nom']} » du circuit ?") == \
+                QMessageBox.StandardButton.Yes:
+            self.circuit["composants"].remove(comp)
+            self._enregistrer()
+            self._reconstruire()
+
+    def _modifie(self):
+        self._enregistrer()
+        QTimer.singleShot(0, lambda: self.rafraichir(force=True))
+
+    def _reconstruire(self):
+        t = self.theme_fn()
+        defil = self.zone.verticalScrollBar().value()
+        for c in self.cartes:
+            c.setParent(None)
+            c.deleteLater()
+        self.cartes = []
+        for comp in self.circuit["composants"]:
+            carte = CarteComposant(comp, t)
+            carte.setStyleSheet(f"#carteComposant {{ background:{t['surface']}; border:1px solid {t['bordure']}; "
+                                f"border-radius:10px; }} #titreComposant {{ font-weight:700; font-size:11pt; "
+                                f"background:transparent; color:{t['texte']}; border:none; padding:0; }}"
+                                f"#titreComposant:focus {{ border-bottom:1px solid {t['accent']}; }}")
+            carte.change.connect(self._modifie)
+            carte.retirer.connect(self._retirer)
+            carte.bibliotheque.connect(self.bibliotheque)
+            self.liste.addWidget(carte)
+            self.cartes.append(carte)
+        self.alertes.setStyleSheet(f"#alertesCircuit {{ background:{t['surface']}; border:1px solid "
+                                   f"{t['bordure']}; border-radius:8px; padding:8px; }}")
+        self.rafraichir(force=True)
+        QTimer.singleShot(0, lambda: self.zone.verticalScrollBar().setValue(defil))
+
+    def rafraichir(self, force=False):
+        if not self.isVisible() and not force:
+            return
+        fqbn = self.fqbn_fn() or ""
+        if fqbn != self.fqbn:  # carte changée dans le panneau Carte
+            self.fqbn, self.cc = fqbn, C.carte_circuit(fqbn)
+        fichiers = self.fichiers_fn() if self.dossier else {}
+        empreinte = hash((tuple(sorted(fichiers.items())), self.fqbn, json.dumps(self.circuit, sort_keys=True)))
+        if empreinte == self._empreinte and not force:
+            return
+        self._empreinte = empreinte
+        t = self.theme_fn()
+        self.lecture = C.lire_code(fichiers, self.circuit, self.cc)
+        self.remarques = C.verifier(self.circuit, self.lecture, self.cc)
+        vide = not self.circuit["composants"]
+        self.vide.setVisible(vide)
+        self.chips.setVisible(vide and bool(self.dossier))
+        self.schema.setVisible(not vide)
+        self.b_grand.setVisible(not vide)
+        self.resume.setVisible(not vide)
+        self.saisie.setEnabled(bool(self.dossier))
+        if not self.dossier:
+            self.vide.setText(f"<span style='color:{t['texte2']}'>Ouvre un projet pour construire son circuit.</span>")
+        elif vide:
+            self.vide.setText(
+                f"<p style='color:{t['texte']}; font-size:11pt'><b>Le circuit de ton projet, avant de brancher</b></p>"
+                f"<p style='color:{t['texte2']}'>Ajoute les composants de ton montage par leur nom. Leurs broches "
+                "sont reliées à la carte d'après ton code (tu peux les changer), puis tout est contrôlé : "
+                "tensions, niveaux 3,3 V / 5 V, broches en double, adresses I2C, consommation.</p>"
+                f"<p style='color:{t['texte3']}'>Pour commencer :</p>")
+        if not vide:
+            self.schema.definir(C.vers_montage(self.circuit, self.lecture, self.cc, compact=True), t)
+            n = len(self.circuit["composants"])
+            self.resume.setText(f"{n} composant{'s' if n > 1 else ''} · carte {self.cc['nom'] or 'non reconnue'}")
+            if self.grand and self.grand.isVisible():
+                self.grand.maj(C.vers_montage(self.circuit, self.lecture, self.cc), t)
+        for carte in self.cartes:
+            carte.maj(self.lecture, self.cc)
+        self._afficher_remarques(t)
+
+    def _afficher_remarques(self, t):
+        if not self.remarques:
+            ok = bool(self.circuit["composants"])
+            self.alertes.setVisible(ok)
+            self.alertes.setText(f"<span style='color:{t['succes']}'>✓ Aucun problème repéré dans le circuit.</span>")
+            return
+        couleurs = {"grave": t["erreur"], "attention": ORANGE, "info": t["texte2"]}
+        signes = {"grave": "⚠", "attention": "!", "info": "•"}
+        lignes = [f"<div style='margin:2px 0; color:{couleurs[r.niveau]}'>{signes[r.niveau]} "
+                  f"{'<b>' if r.niveau == 'grave' else ''}{html.escape(r.texte)}{'</b>' if r.niveau == 'grave' else ''}"
+                  "</div>" for r in self.remarques]
+        self.alertes.setText("".join(lignes))
+        self.alertes.show()
+
+    def _grand_format(self):
+        t = self.theme_fn()
+        m = C.vers_montage(self.circuit, self.lecture, self.cc)
+        if self.grand is None:
+            self.grand = DialogueSchema(m, t, self)
+        else:
+            self.grand.maj(m, t)
+        self.grand.show()
+        self.grand.raise_()
+
+    # ------------------------------------------------------------------ pour le reste de l'appli
+    def graves(self) -> list[str]:
+        self.rafraichir(force=True)
+        return [r.texte for r in self.remarques if r.niveau == "grave"]
+
+    def texte(self) -> str:
+        return C.texte(self.circuit, self.lecture, self.cc)
+
+    def ajouter_ids(self, ids: list[str]):
+        for i in ids:
+            if i in K.PAR_ID:
+                C.ajouter(self.circuit, K.PAR_ID[i])
+        self._enregistrer()
+        self._reconstruire()

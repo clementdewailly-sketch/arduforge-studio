@@ -1,3 +1,27 @@
+## Nouveautés de la 1.14.0
+
+- **Circuit du projet** (bouton ◫ Circuit, Outils > Circuit du projet, Ctrl+Shift+K) : la vue d'ensemble de ton
+  montage, avant de brancher quoi que ce soit.
+  - **Ajoute un composant par son nom** : « HC-SR04 », « servo », « écran OLED », « DHT22 », « relais »…
+    47 composants courants sont décrits et vérifiés, hors ligne : broches, tension d'alimentation,
+    consommation, adresses I2C, résistances à prévoir, conseils et dangers.
+  - **Composant absent du catalogue** : Claude propose sa fiche (clé API nécessaire). Elle reste marquée
+    « à vérifier » jusqu'à ce que tu la compares avec la fiche technique.
+  - **Branché d'après ton code** : les broches sont retrouvées dans tes constantes (TRIG_PIN, LED_ROUGE…) et
+    dans les bibliothèques (NewPing, Servo.attach, DHT, NeoPixel, Stepper, SD.begin…). Chaque broche peut être
+    choisie à la main dans sa liste ; « Auto » revient à ce que dit le code.
+  - **Schéma mis à jour en direct** quand tu tapes ton code ou changes de carte, avec les résistances en série et
+    de tirage, et un **grand format** à part.
+  - **Contrôles avant de brancher** : composant 3,3 V sur le 5V, signal de 5 V vers une carte 3,3 V (ESP32,
+    ESP8266…), deux composants sur la même broche, adresses I2C en double, entrée analogique ou PWM
+    manquante, broches de flash, USB et démarrage des ESP, consommation du 5V et du 3,3 V, masse commune avec
+    une alimentation externe, broche utilisée par le code sans composant.
+  - Les problèmes qui peuvent abîmer le matériel apparaissent aussi dans la Sortie et dans la fenêtre de
+    téléversement.
+- Le circuit est rangé dans le projet (circuit.json). L'assistant Claude le connaît, et l'app iPhone l'affiche
+  dans chaque projet pour câbler téléphone en main.
+- **Aide au montage** : bouton « Ajouter au circuit du projet » sur chaque montage.
+
 ## Nouveautés de la 1.13.0
 
 - **Contrôle des broches pour ESP32-S3 et ESP32-C3** (jusqu'ici non jugées). L'appli te signale :
