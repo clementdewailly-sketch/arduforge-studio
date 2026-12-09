@@ -2,11 +2,13 @@
 import math
 import re
 from collections import deque
+from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPainterPath, QPen, QTextCursor
 from PySide6.QtSerialPort import QSerialPort
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import theme as themes
@@ -67,6 +69,31 @@ def valeurs_ligne(ligne: str) -> list[tuple[str | None, float]] | None:
             return None
         res.append((nom, float(val)))
     return res
+
+
+_HEURE = re.compile(r"^(\d{2}:\d{2}:\d{2}\.\d{3})  ")
+
+
+def tableau_csv(texte: str) -> str:
+    """Les lignes de nombres du moniteur en tableau « ; » (virgule décimale, comme Excel en français)."""
+    lignes, noms = [], []
+    for ligne in texte.splitlines():
+        if ligne.startswith("── "):
+            continue  # messages de l'appli (connexion…)
+        m = _HEURE.match(ligne)
+        heure = m.group(1) if m else ""
+        vals = valeurs_ligne(ligne[m.end():] if m else ligne)
+        if not vals:
+            continue
+        for i, (nom, _) in enumerate(vals):
+            if i >= len(noms):
+                nom = nom or f"valeur {i + 1}"
+                noms.append("'" + nom if nom[0] in "=+-@" else nom)  # jamais pris pour une formule par Excel
+        lignes.append([heure] + [f"{v:g}".replace(".", ",") for _, v in vals])
+    avec_heure = any(l[0] for l in lignes)
+    entete = (["heure"] if avec_heure else []) + noms
+    corps = [";".join(l if avec_heure else l[1:]) for l in lignes]
+    return "\n".join([";".join(entete)] + corps) + "\n"
 
 
 class Traceur(QWidget):
@@ -194,7 +221,13 @@ class MoniteurSerie(QWidget):
         self.defil.setChecked(True)
         self.defil.setToolTip("Décoché : le texte et les courbes se figent pour que tu puisses les lire")
         self.defil.toggled.connect(lambda on: setattr(self.traceur, "fige", not on))
+        self.horo = QCheckBox("Heure")
+        self.horo.setToolTip("Affiche l'heure de réception devant chaque ligne (ex. 14:32:05.120)")
         btn_eff = QPushButton("Effacer")
+        btn_enr = QPushButton("Enregistrer…")
+        btn_enr.setToolTip("Garde le contenu du moniteur dans un fichier :\n"
+                           "texte (.txt) tel qu'affiché, ou tableau (.csv) des nombres reçus pour Excel")
+        btn_enr.clicked.connect(self.enregistrer)
         self.btn_traceur = QPushButton("📈 Traceur", checkable=True)
         self.btn_traceur.setToolTip("Courbes des nombres envoyés par Serial.println\n"
                                     "Une ligne = un instant : « 512 », « 12,34 » ou « temp:21.5 hum:40 »")
@@ -204,11 +237,13 @@ class MoniteurSerie(QWidget):
         self.zone.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.traceur = Traceur()
         self._reste = ""  # fin de ligne pas encore reçue
+        self._nouvelle_ligne = True  # le prochain caractère reçu commence une ligne (pour l'heure)
         self.pile = QStackedWidget()
         self.pile.addWidget(self.zone)
         self.pile.addWidget(self.traceur)
         self.btn_traceur.toggled.connect(lambda on: self.pile.setCurrentWidget(self.traceur if on else self.zone))
-        btn_eff.clicked.connect(lambda: (self.zone.clear(), self.traceur.effacer()))
+        btn_eff.clicked.connect(lambda: (self.zone.clear(), self.traceur.effacer(),
+                                         setattr(self, "_nouvelle_ligne", True)))
 
         self.saisie = QLineEdit(placeholderText="Message à envoyer…")
         self.saisie.returnPressed.connect(self._envoyer)
@@ -219,10 +254,11 @@ class MoniteurSerie(QWidget):
         btn_env.clicked.connect(self._envoyer)
 
         haut = QHBoxLayout()
-        for w in (self.lbl_port, QLabel("Baud :"), self.vitesse, self.lbl_ecart, self.btn, self.defil):
+        for w in (self.lbl_port, QLabel("Baud :"), self.vitesse, self.lbl_ecart, self.btn, self.defil, self.horo):
             haut.addWidget(w)
         haut.addStretch()
         haut.addWidget(self.btn_traceur)
+        haut.addWidget(btn_enr)
         haut.addWidget(btn_eff)
         bas = QHBoxLayout()
         bas.addWidget(self.saisie, 1)
@@ -303,9 +339,44 @@ class MoniteurSerie(QWidget):
         self._tracer(txt)
         c = self.zone.textCursor()
         c.movePosition(QTextCursor.MoveOperation.End)
-        c.insertText(txt)
+        c.insertText(self._horodater(txt))
         if self.defil.isChecked():
             self.zone.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _horodater(self, txt: str) -> str:
+        """Ajoute l'heure de réception au début de chaque nouvelle ligne (case « Heure » cochée)."""
+        if not txt:
+            return txt
+        if self.horo.isChecked():
+            heure = datetime.now().strftime("%H:%M:%S.%f")[:-3] + "  "
+            lignes = txt.split("\n")
+            for i, ligne in enumerate(lignes):
+                if ligne and (i > 0 or self._nouvelle_ligne):
+                    lignes[i] = heure + ligne
+            txt = "\n".join(lignes)
+        self._nouvelle_ligne = txt.endswith("\n")
+        return txt
+
+    def enregistrer(self):
+        """Enregistre le moniteur en .txt (tel qu'affiché) ou en .csv (nombres reçus, une colonne par valeur)."""
+        nom = f"moniteur_{datetime.now():%Y-%m-%d_%Hh%M}"
+        chemin, filtre = QFileDialog.getSaveFileName(self, "Enregistrer le moniteur série", str(Path.home() / nom),
+                                                     "Texte (*.txt);;Tableau pour Excel (*.csv)")
+        if not chemin:
+            return
+        texte = self.zone.toPlainText()
+        if chemin.lower().endswith(".csv") or (filtre.startswith("Tableau") and not chemin.lower().endswith(".txt")):
+            chemin = chemin if chemin.lower().endswith(".csv") else chemin + ".csv"
+            contenu = tableau_csv(texte)
+        else:
+            chemin = chemin if chemin.lower().endswith(".txt") else chemin + ".txt"
+            contenu = texte + "\n"
+        try:
+            Path(chemin).write_text(contenu, encoding="utf-8-sig")  # -sig : accents lisibles dans Excel
+        except OSError as e:
+            self._info(f"Échec de l'enregistrement : {e}")
+            return
+        self._info(f"Enregistré dans {chemin}")
 
     def _tracer(self, txt: str):
         lignes = (self._reste + txt.replace("\r", "\n")).split("\n")
@@ -329,3 +400,4 @@ class MoniteurSerie(QWidget):
 
     def _info(self, msg):
         self.zone.appendPlainText(f"── {msg}")
+        self._nouvelle_ligne = True

@@ -1,3 +1,25 @@
+## Nouveautés de la 1.13.0
+
+- **Contrôle des broches pour ESP32-S3 et ESP32-C3** (jusqu'ici non jugées). L'appli te signale :
+  - les broches reliées à la mémoire flash (GPIO 26 à 32 sur S3, 12 à 17 sur C3) : les utiliser fait planter la
+    carte (alerte rouge, aussi dans la fenêtre de téléversement) ;
+  - les lignes USB D-/D+ (GPIO 19 et 20 sur S3, 18 et 19 sur C3) : les utiliser coupe le port USB intégré, donc le
+    moniteur série et le téléversement par ce port ;
+  - sur S3, les GPIO 33 à 37 sur les modules à PSRAM octale (N8R8, N16R8…) ;
+  - les broches lues au démarrage (GPIO 0, 3, 45, 46 sur S3 ; 2, 8, 9 sur C3) ;
+  - analogRead sur l'ADC2 avec le Wi-Fi actif, ou sur une broche non analogique ; IRAM_ATTR manquant sur une
+    fonction d'interruption.
+- **Conflits de minuteries** (Uno, Nano, Pro Mini, Mega) : alerte quand tone() coupe le PWM de certaines broches
+  (3 et 11 sur Uno/Nano) ou quand la bibliothèque Servo coupe analogWrite (9 et 10 sur Uno/Nano), pour éviter une
+  LED ou un moteur qui ne répond plus comme prévu.
+- **Moniteur série** :
+  - case **Heure** : l'heure de réception (à la milliseconde) devant chaque ligne ;
+  - bouton **Enregistrer…** : le contenu en texte (.txt), ou les nombres reçus en tableau (.csv) prêt pour Excel,
+    avec une colonne par valeur et l'heure si elle est affichée.
+- **Mise en forme du code** (Croquis > Mettre en forme le code, Ctrl+T, ou clic droit dans l'éditeur) : remet
+  l'indentation d'aplomb selon les accolades (switch / case, if sans accolades compris), en une seule étape
+  annulable avec Ctrl+Z. Seuls les espaces au début des lignes changent ; les lignes #… sont laissées telles quelles.
+
 ## Nouveautés de la 1.12.0
 
 - **Contrôle des broches pour ESP32, ESP8266, Leonardo et Micro**. L'appli te signale :

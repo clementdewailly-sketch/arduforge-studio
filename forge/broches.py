@@ -49,7 +49,40 @@ ESP8266 = dict(
     demarrage={0: "(D3) doit être à l'état haut au démarrage (à l'état bas, la carte attend un téléversement)",
                2: "(D4) doit être à l'état haut au démarrage, sinon la carte ne démarre pas",
                15: "(D8) doit être à l'état bas au démarrage, sinon la carte ne démarre pas"})
+# ESP32-S3 : GPIO 26 à 32 reliés à la flash (33 à 37 aussi sur les modules à PSRAM octale), USB natif sur 19/20
+_ADC2_S3 = set(range(11, 21))
+ESP32S3 = dict(
+    nom="ESP32-S3", max=48, existe=set(range(0, 22)) | set(range(26, 49)),
+    adc=set(range(1, 11)) | _ADC2_S3, adc2=_ADC2_S3, adc1_txt="GPIO 1 à 10", pwm=None, serie=(), entree_seule=(),
+    flash=set(range(26, 33)), gpio=True,
+    psram={n: "est relié à la PSRAM sur les modules à PSRAM octale (N8R8, N16R8…) : sur ces modules, l'utiliser "
+              "fait planter la carte" for n in range(33, 38)},
+    usb={19: "D-", 20: "D+"},
+    noms={f"A{i}": i + 1 for i in range(20)},
+    interruptions=(set(range(0, 22)) | set(range(26, 49))) - set(range(26, 33)),
+    demarrage={0: "doit être à l'état haut au démarrage (à l'état bas, la carte attend un téléversement)",
+               3: "est lue au démarrage (choix du JTAG) : un composant qui la force peut perturber le démarrage",
+               45: "doit être à l'état bas au démarrage : à l'état haut, la mémoire flash est alimentée en 1,8 V "
+                   "et la carte ne démarre plus",
+               46: "doit être à l'état bas au démarrage, sinon le téléversement peut échouer"})
+# ESP32-C3 : GPIO 12 à 17 reliés à la flash, USB natif sur 18/19, ADC2 (GPIO 5) inutilisable avec le Wi-Fi
+ESP32C3 = dict(
+    nom="ESP32-C3", max=21, existe=set(range(0, 22)),
+    adc=set(range(0, 6)), adc2={5}, adc1_txt="GPIO 0 à 4", pwm=None, serie=(), entree_seule=(),
+    flash=set(range(12, 18)), gpio=True, usb={18: "D-", 19: "D+"},
+    noms={f"A{i}": i for i in range(6)},
+    interruptions=set(range(0, 22)) - set(range(12, 18)),
+    demarrage={2: "est lue au démarrage : elle doit rester à l'état haut ou libre, sinon la carte peut ne pas "
+                  "démarrer",
+               8: "doit être à l'état haut au démarrage, sinon le téléversement échoue",
+               9: "doit être à l'état haut au démarrage (à l'état bas, la carte attend un téléversement)"})
 _VARIANTES_ESP32 = re.compile(r"s2|s3|c[2-6]|h2|p4", re.I)
+# minuteries partagées (AVR) : tone() et la bibliothèque Servo coupent le PWM de certaines broches
+_MINUTERIES_328 = dict(tone={3, 11}, servo={9, 10})
+for _c in ("arduino:avr:uno", "arduino:avr:nano", "arduino:avr:pro"):
+    CARTES[_c]["minuteries"] = _MINUTERIES_328
+for _c in ("arduino:avr:mega", "arduino:avr:megaADK"):
+    CARTES[_c]["minuteries"] = dict(tone={9, 10}, servo={44, 45, 46})
 _TYPES = r"(?:unsigned\s+)?(?:int|byte|uint8_t|int8_t|uint16_t|int16_t|short|long|pin_size_t|size_t)"
 _DECL = re.compile(rf"(?:\b(?:static|const|constexpr|volatile)\s+)*\b{_TYPES}\s+(?:const\s+)?([A-Za-z_]\w*)\s*=\s*"
                    r"([A-Za-z_]\w*|\d+)\s*;")
@@ -78,7 +111,14 @@ def carte(fqbn: str) -> dict | None:
     if ":".join(parties[:3]) in CARTES:
         return CARTES[":".join(parties[:3])]
     if parties[:2] == ["esp32", "esp32"] and len(parties) > 2:
-        return None if _VARIANTES_ESP32.search(parties[2]) else ESP32  # S2, S3, C3… : pas de jugement
+        variante = _VARIANTES_ESP32.findall(parties[2])
+        if not variante:
+            return ESP32
+        if {v.lower() for v in variante} == {"s3"}:
+            return ESP32S3
+        if {v.lower() for v in variante} == {"c3"}:
+            return ESP32C3
+        return None  # S2, C6, H2, P4… : pas de jugement
     if parties[:2] == ["esp8266", "esp8266"]:
         return ESP8266
     return None
@@ -166,6 +206,14 @@ def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = Non
                               "L'utiliser fait planter la carte (redémarrages en boucle). Choisis une autre broche.",
                     grave=True, cle=("flash", n))
             continue
+        if n in c.get("psram", {}) and fn != "analogRead":
+            alerter(f, ligne, f"{fn}({arg}) : le {nom_broche(n)} {c['psram'][n]}. Vérifie la référence de ton module "
+                              "ou choisis une autre broche.", cle=("psram", n))
+        if n in c.get("usb", {}):
+            alerter(f, ligne, f"{fn}({arg}) : le {nom_broche(n)} est la ligne USB {c['usb'][n]} de l'{c['nom']}. "
+                              "L'utiliser coupe le port USB intégré : le moniteur série et le téléversement par ce "
+                              "port ne marchent plus (il faudra appuyer sur BOOT en branchant la carte). Choisis une "
+                              "autre broche.", grave=True, cle=("usb", n))
         if n in c.get("sans_sortie", ()) and (sortie or mode == "INPUT_PULLUP"):
             if mode == "INPUT_PULLUP":
                 alerter(f, ligne, f"pinMode({arg}, INPUT_PULLUP) : le {nom_broche(n)} n'a pas de résistance de "
@@ -185,8 +233,8 @@ def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = Non
                                       f"l'{c['nom']}" + (" (seulement A0)." if c.get("a0_1v") else "."))
                 elif wifi and n in c.get("adc2", ()):
                     alerter(f, ligne, f"analogRead({arg}) : le {nom_broche(n)} fait partie de l'ADC2, qui ne "
-                                      "fonctionne plus quand le Wi-Fi est actif. Utilise plutôt les GPIO 32 à 39 "
-                                      "(ADC1).", cle=("adc2", n))
+                                      "fonctionne plus quand le Wi-Fi est actif. Utilise plutôt les "
+                                      f"{c.get('adc1_txt', 'GPIO 32 à 39')} (ADC1).", cle=("adc2", n))
                 elif c.get("a0_1v"):
                     alerter(f, ligne, "analogRead(A0) : sur un module ESP8266 nu (ESP-12), A0 accepte 1 V au "
                                       "maximum ; sur une NodeMCU ou une Wemos D1 mini, 3,3 V au maximum. Ne la "
@@ -228,8 +276,30 @@ def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = Non
                               "Si ce sont deux composants différents, l'un des deux est mal numéroté : deux sorties "
                               "reliées ensemble peuvent se court-circuiter.", grave=True)
 
+    _minuteries(c, tout, appels, alerter)
     _interruptions(textes, c, numero, alerter)
     return alertes
+
+
+def _minuteries(c, tout: str, appels: list, alerter):
+    """tone() et Servo utilisent une minuterie de la carte : le PWM de certaines broches s'arrête."""
+    m = c and c.get("minuteries")
+    if not m:
+        return
+    avec_tone = any(a[2] == "tone" for a in appels)
+    avec_servo = re.search(r"\bServo\s+[A-Za-z_]\w*\s*(?:\[[^\]]*\]\s*)?[;,=]", tout)  # objet Servo déclaré
+    for f, ligne, fn, arg, n, _ in appels:
+        if fn != "analogWrite" or n is None:
+            continue
+        if avec_tone and n in m["tone"]:
+            alerter(f, ligne, f"analogWrite({arg}) : sur la {c['nom']}, tone() utilise la même minuterie que les "
+                              f"broches {' et '.join(map(str, sorted(m['tone'])))}. Pendant un son, leur PWM s'arrête "
+                              "(LED ou moteur à pleine puissance ou éteint). Choisis une autre broche PWM.",
+                    cle=("tone_pwm", n))
+        if avec_servo and n in m["servo"]:
+            alerter(f, ligne, f"analogWrite({arg}) : sur la {c['nom']}, la bibliothèque Servo coupe le PWM des "
+                              f"broches {', '.join(map(str, sorted(m['servo'])))}, même sans servo branché dessus. "
+                              "Choisis une autre broche PWM pour ce composant.", cle=("servo_pwm", n))
 
 
 # ---------------------------------------------------------------------------- interruptions
@@ -319,8 +389,8 @@ def _interruptions(textes: dict[str, str], c, numero, alerter):
                                                  "d'envoi est plein, la carte se bloque. Note la valeur dans une "
                                                  "variable volatile et affiche-la dans loop().",
                         cle=("isr_serial", fonction))
-            if c and c["nom"] == "ESP32" and "IRAM_ATTR" not in t[d.start():debut + 1]:
-                alerter(fc, lc, f"Sur ESP32, écris void IRAM_ATTR {fonction}() : sans IRAM_ATTR, la carte peut "
+            if c and c["nom"].startswith("ESP32") and "IRAM_ATTR" not in t[d.start():debut + 1]:
+                alerter(fc, lc, f"Sur {c['nom']}, écris void IRAM_ATTR {fonction}() : sans IRAM_ATTR, la carte peut "
                                 "planter (« Guru Meditation ») si l'interruption arrive pendant une écriture en "
                                 "mémoire flash.", cle=("isr_iram", fonction))
 

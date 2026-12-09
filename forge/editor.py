@@ -8,7 +8,7 @@ from PySide6.QtGui import (QColor, QKeySequence, QTextDocument, QFont, QFontData
                            QTextCharFormat, QTextCursor, QTextFormat)
 from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
 
-from . import polices
+from . import mise_en_forme, polices
 from .animations import fondu_entree
 
 from . import theme as themes
@@ -539,6 +539,8 @@ class EditeurCode(QPlainTextEdit):
                                 ("Corriger", f"Trouve et corrige les problèmes dans {cible}."),
                                 ("Améliorer", f"Propose une version plus claire et plus sûre de {cible}.")):
             sous.addAction(texte, lambda c=consigne: self.demande.emit(c, extrait))
+        if not self.isReadOnly():
+            menu.addAction("Mettre en forme le code (Ctrl+T)", self.mettre_en_forme)
         menu.exec(e.globalPos())
 
     # --- raccourcis de code -------------------------------------------------
@@ -904,6 +906,29 @@ class EditeurCode(QPlainTextEdit):
         c.select(QTextCursor.SelectionType.Document)
         c.insertText(texte)
         c.endEditBlock()
+
+    def mettre_en_forme(self) -> int:
+        """Réindente le fichier en une seule étape annulable (Ctrl+Z). Renvoie le nombre de lignes changées."""
+        if self.isReadOnly():
+            return 0
+        doc = self.document()
+        changees = 0
+        c = QTextCursor(doc)
+        c.beginEditBlock()
+        for i, ind in enumerate(mise_en_forme.indentations(doc.toPlainText())):
+            bloc = doc.findBlockByNumber(i)
+            if ind is None or not bloc.isValid():
+                continue
+            texte = bloc.text()
+            avant = len(texte) - len(texte.lstrip()) if texte.strip() else len(texte)
+            if texte[:avant] == ind:
+                continue
+            c.setPosition(bloc.position())
+            c.setPosition(bloc.position() + avant, QTextCursor.MoveMode.KeepAnchor)
+            c.insertText(ind)  # seulement les espaces du début de ligne
+            changees += 1
+        c.endEditBlock()
+        return changees
 
     def aller_ligne(self, n: int):
         bloc = self.document().findBlockByNumber(max(0, n - 1))

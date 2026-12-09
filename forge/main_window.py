@@ -322,6 +322,7 @@ class FenetrePrincipale(QMainWindow):
         m.addSeparator()
         self._action("Rechercher dans le fichier", lambda: self.rechercher(True), "Ctrl+F", m)
         self._action("Rechercher dans le projet", lambda: self.rechercher(False), "Ctrl+Shift+F", m)
+        self._action("Mettre en forme le code", self.mettre_en_forme, "Ctrl+T", m)
         m.addSeparator()
         self._action("Bibliothèques…", self.installer_lib, "Ctrl+Shift+I", m)
         self._action("Sauvegarder maintenant", self.sauvegarde_manuelle, None, m)
@@ -874,6 +875,17 @@ class FenetrePrincipale(QMainWindow):
         ed = self.onglets.currentWidget()
         self.contexte.definir(self.projet, ed.chemin if ed else None, theme.get(self.r.value("theme")))
         self.explorateur.selectionner(ed.chemin if ed else None)
+
+    def mettre_en_forme(self):
+        ed = self.onglets.currentWidget()
+        if not ed or self.pile.currentWidget() is self.accueil:
+            return
+        if ed.isReadOnly():
+            self.toast.montrer("Fichier en lecture seule : rien n'a été changé")
+            return
+        n = ed.mettre_en_forme()
+        self.toast.montrer(f"✔ {n} ligne{'s' if n > 1 else ''} réindentée{'s' if n > 1 else ''} (Ctrl+Z pour annuler)"
+                           if n else "✔ Le code est déjà bien indenté")
 
     def basculer_paire(self):
         ed = self.onglets.currentWidget()
