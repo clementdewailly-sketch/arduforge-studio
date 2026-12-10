@@ -2,10 +2,13 @@
 import html
 import json
 import re
+from pathlib import Path
 
-from PySide6.QtCore import QStringListModel, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QComboBox, QCompleter, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPointF, QRectF, QStringListModel, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QTableWidget,
+                               QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from . import circuit as C
 from . import composants as K
@@ -13,6 +16,72 @@ from .montage import Schema
 
 ORANGE = "#f59e0b"
 SUGGESTIONS = ["led", "bouton", "pot", "sg90", "hcsr04", "dht22", "oled", "relais"]
+
+
+# couleur de chaque catégorie : une couleur de la coloration du code, pour suivre le thème choisi
+COULEURS_CATEGORIES = {"Sorties": "nombre", "Entrées": "chaine", "Capteurs": "arduino",
+                       "Écrans et affichage": "classe", "Moteurs et puissance": "constante",
+                       "Communication": "mot", "Stockage et horloge": "prepro"}
+
+
+def couleur_categorie(categorie: str, t: dict) -> QColor:
+    return QColor(t.get(COULEURS_CATEGORIES.get(categorie, "accent"), t["accent"]))
+
+
+def icone_categorie(categorie: str, couleur: QColor, taille: int = 30) -> QPixmap:
+    """Petite icône dessinée (nette à toutes les échelles d'écran) : ampoule, bouton, thermomètre…"""
+    echelle = 2.0
+    pm = QPixmap(round(taille * echelle), round(taille * echelle))
+    pm.setDevicePixelRatio(echelle)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    fond = QColor(couleur)
+    fond.setAlphaF(0.16)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(fond)
+    p.drawRoundedRect(QRectF(0, 0, taille, taille), 8, 8)
+    s = taille / 30  # dessins prévus sur 30 × 30
+    p.scale(s, s)
+    p.setPen(QPen(couleur, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if categorie == "Sorties":  # ampoule
+        p.drawEllipse(QPointF(15, 12.5), 5.5, 5.5)
+        p.drawLine(QPointF(12.5, 19.5), QPointF(17.5, 19.5))
+        p.drawLine(QPointF(13, 22.5), QPointF(17, 22.5))
+    elif categorie == "Entrées":  # bouton-poussoir
+        p.drawRoundedRect(QRectF(8, 8, 14, 14), 3, 3)
+        p.setBrush(couleur)
+        p.drawEllipse(QPointF(15, 15), 3.2, 3.2)
+    elif categorie == "Capteurs":  # thermomètre
+        p.drawLine(QPointF(15, 8), QPointF(15, 17))
+        p.drawEllipse(QPointF(15, 20.5), 3.5, 3.5)
+        p.drawLine(QPointF(18.5, 10), QPointF(20.5, 10))
+        p.drawLine(QPointF(18.5, 13.5), QPointF(20.5, 13.5))
+    elif categorie == "Écrans et affichage":  # écran
+        p.drawRoundedRect(QRectF(7, 8.5, 16, 11), 2, 2)
+        p.drawLine(QPointF(12, 22.5), QPointF(18, 22.5))
+        p.drawLine(QPointF(10, 12.5), QPointF(16, 12.5))
+        p.drawLine(QPointF(10, 15.5), QPointF(19, 15.5))
+    elif categorie == "Moteurs et puissance":  # rotor
+        p.drawEllipse(QPointF(15, 15), 7.5, 7.5)
+        p.setBrush(couleur)
+        p.drawEllipse(QPointF(15, 15), 1.8, 1.8)
+        for x, y in ((15, 9.5), (19.8, 17.8), (10.2, 17.8)):
+            p.drawLine(QPointF(15, 15), QPointF(x, y))
+    elif categorie == "Communication":  # antenne
+        p.drawLine(QPointF(15, 13), QPointF(15, 23))
+        p.setBrush(couleur)
+        p.drawEllipse(QPointF(15, 12), 1.8, 1.8)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for r in (4.5, 8):
+            p.drawArc(QRectF(15 - r, 12 - r, 2 * r, 2 * r), 35 * 16, 110 * 16)
+    else:  # horloge (stockage et horloge, ou catégorie inconnue)
+        p.drawEllipse(QPointF(15, 15), 7.5, 7.5)
+        p.drawLine(QPointF(15, 15), QPointF(15, 10.5))
+        p.drawLine(QPointF(15, 15), QPointF(18.5, 16.5))
+    p.end()
+    return pm
 
 
 class _Liste(QComboBox):
@@ -34,22 +103,38 @@ class CarteComposant(QFrame):
         self.listes: dict[str, QComboBox] = {}
         self.setObjectName("carteComposant")
         v = QVBoxLayout(self)
-        v.setContentsMargins(12, 10, 12, 10)
+        v.setContentsMargins(9, 10, 12, 10)  # 9 + liseré de 4 px = 12 + bordure de 1 px
         v.setSpacing(6)
 
         haut = QHBoxLayout()
+        cat = self.fiche.get("categorie", "")
+        coul = couleur_categorie(cat, t)
+        icone = QLabel()
+        icone.setPixmap(icone_categorie(cat, coul))
+        icone.setToolTip(cat)
+        haut.addWidget(icone)
         self.titre = QLineEdit(comp["nom"], frame=False)
         self.titre.setObjectName("titreComposant")
         self.titre.setToolTip("Nom dans ce projet (clique pour le changer)")
         self.titre.editingFinished.connect(self._renommer)
         haut.addWidget(self.titre, 1)
-        sous = QLabel(self.fiche["nom"] if self.fiche["nom"] != comp["nom"] else self.fiche["categorie"])
-        sous.setStyleSheet(f"color:{t['texte3']}")
-        haut.addWidget(sous)
         b_x = QToolButton(text="✕", toolTip="Retirer du circuit")
         b_x.clicked.connect(lambda: self.retirer.emit(comp["uid"]))
         haut.addWidget(b_x)
         v.addLayout(haut)
+        sous = QHBoxLayout()
+        sous.setSpacing(8)
+        pastille = QLabel(cat)
+        pastille.setStyleSheet(f"color:{coul.name()}; background:rgba({coul.red()},{coul.green()},{coul.blue()},40);"
+                               " border-radius:8px; padding:1px 8px; font-size:8pt; font-weight:600")
+        sous.addWidget(pastille)
+        if self.fiche["nom"] != comp["nom"]:
+            nom_fiche = QLabel(self.fiche["nom"], wordWrap=True)
+            nom_fiche.setStyleSheet(f"color:{t['texte3']}")
+            sous.addWidget(nom_fiche, 1)
+        else:
+            sous.addStretch()
+        v.addLayout(sous)
 
         self.bandeau = None
         if self.fiche.get("source") == "claude" and not comp.get("verifie"):
@@ -103,13 +188,13 @@ class CarteComposant(QFrame):
         v.addLayout(grille)
 
         if self.fiche["dangers"]:
-            dg = QLabel("<br>".join(f"⚠ {html.escape(x)}" for x in self.fiche["dangers"]), wordWrap=True)
+            dg = QLabel("<br>".join(f"⚠ {html.escape(x, quote=False)}" for x in self.fiche["dangers"]), wordWrap=True)
             dg.setStyleSheet(f"color:{t['erreur']}")
             v.addWidget(dg)
         if self.fiche["conseils"] or self.fiche.get("bibliotheque"):
             self.b_conseils = QToolButton(text="Conseils de branchement ▸", checkable=True)
             self.b_conseils.setStyleSheet("border:none; text-align:left")
-            self.conseils = QLabel("<br>".join(f"• {html.escape(x)}" for x in self.fiche["conseils"]), wordWrap=True)
+            self.conseils = QLabel("<br>".join(f"• {html.escape(x, quote=False)}" for x in self.fiche["conseils"]), wordWrap=True)
             self.conseils.setStyleSheet(f"color:{t['texte2']}")
             self.conseils.hide()
             self.b_conseils.toggled.connect(self._basculer_conseils)
@@ -123,6 +208,19 @@ class CarteComposant(QFrame):
                 ligne.addWidget(bl)
             v.addLayout(ligne)
             v.addWidget(self.conseils)
+
+    def definir_niveau(self, niveau):
+        """Liseré à gauche : rouge (risque pour le matériel), orange (à regarder), vert (rien à signaler)."""
+        if getattr(self, "_niveau", "?") == niveau:
+            return
+        self._niveau = niveau
+        t = self.t
+        lisere = {"grave": t["erreur"], "attention": ORANGE, "info": t["bordure"]}.get(niveau, t["succes"])
+        self.setStyleSheet(f"#carteComposant {{ background:{t['surface']}; border:1px solid {t['bordure']}; "
+                           f"border-left:4px solid {lisere}; border-radius:10px; }} "
+                           f"#titreComposant {{ font-weight:700; font-size:11pt; background:transparent; "
+                           f"color:{t['texte']}; border:none; padding:0; }}"
+                           f"#titreComposant:focus {{ border-bottom:1px solid {t['accent']}; }}")
 
     def _basculer_conseils(self, ouvert):
         self.conseils.setVisible(ouvert)
@@ -215,6 +313,74 @@ class DialogueSchema(QDialog):
         self.schema.definir(montage, t)
 
 
+class DialogueMateriel(QDialog):
+    """Liste du matériel du circuit : à copier, ou à enregistrer en texte ou en tableau pour Excel."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Matériel du circuit")
+        self.resize(720, 420)
+        self.lignes: list = []
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Qté", "Article", "Détail"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setWordWrap(True)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        note = QLabel("Les résistances sont calculées pour la carte choisie. Vérifie les références sur les "
+                      "fiches techniques avant de commander.", wordWrap=True)
+        note.setObjectName("discret")
+        b_copier = QPushButton("Copier")
+        b_copier.clicked.connect(self._copier)
+        b_enr = QPushButton("Enregistrer…")
+        b_enr.clicked.connect(self._enregistrer)
+        b_fermer = QPushButton("Fermer")
+        b_fermer.clicked.connect(self.close)
+        bas = QHBoxLayout()
+        bas.addWidget(note, 1)
+        bas.addWidget(b_copier)
+        bas.addWidget(b_enr)
+        bas.addWidget(b_fermer)
+        v = QVBoxLayout(self)
+        v.addWidget(self.table, 1)
+        v.addLayout(bas)
+
+    def maj(self, lignes: list):
+        if lignes == self.lignes:
+            return
+        self.lignes = lignes
+        self.table.setRowCount(len(lignes))
+        for r, (q, a, d) in enumerate(lignes):
+            for col, x in enumerate((str(q), a, d)):
+                item = QTableWidgetItem(x)
+                if col == 0:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(r, col, item)
+        self.table.resizeColumnToContents(0)
+        self.table.resizeColumnToContents(1)
+        self.table.resizeRowsToContents()
+
+    def _copier(self):
+        QGuiApplication.clipboard().setText(C.materiel_texte(self.lignes))
+
+    def _enregistrer(self):
+        chemin, filtre = QFileDialog.getSaveFileName(self, "Enregistrer la liste du matériel",
+                                                     str(Path.home() / "materiel_circuit"),
+                                                     "Texte (*.txt);;Tableau pour Excel (*.csv)")
+        if not chemin:
+            return
+        if chemin.lower().endswith(".csv") or (filtre.startswith("Tableau") and not chemin.lower().endswith(".txt")):
+            chemin = chemin if chemin.lower().endswith(".csv") else chemin + ".csv"
+            contenu = C.materiel_csv(self.lignes)
+        else:
+            chemin = chemin if chemin.lower().endswith(".txt") else chemin + ".txt"
+            contenu = "Matériel du circuit\n\n" + C.materiel_texte(self.lignes) + "\n"
+        try:
+            Path(chemin).write_text(contenu, encoding="utf-8-sig")  # -sig : accents lisibles dans Excel
+        except OSError as e:
+            QMessageBox.warning(self, "Matériel", f"Échec de l'enregistrement : {e}")
+
+
 class PanneauCircuit(QWidget):
     changement = Signal()
     bibliotheque = Signal(str)
@@ -231,6 +397,7 @@ class PanneauCircuit(QWidget):
         self._empreinte = None
         self._requete = None
         self.grand: DialogueSchema | None = None
+        self.materiel: DialogueMateriel | None = None
         self.cartes: list[CarteComposant] = []
 
         self.saisie = QLineEdit(placeholderText="Ajouter un composant : HC-SR04, servo, écran OLED, DHT22…",
@@ -263,10 +430,14 @@ class PanneauCircuit(QWidget):
         self.schema = Schema()
         self.b_grand = QPushButton("⤢ Grand format")
         self.b_grand.clicked.connect(self._grand_format)
+        self.b_materiel = QPushButton("☰ Matériel")
+        self.b_materiel.setToolTip("Liste de ce qu'il faut pour câbler ce circuit (à copier ou enregistrer)")
+        self.b_materiel.clicked.connect(self._materiel)
         barre = QHBoxLayout()
         self.resume = QLabel()
         self.resume.setObjectName("discret")
         barre.addWidget(self.resume, 1)
+        barre.addWidget(self.b_materiel)
         barre.addWidget(self.b_grand)
 
         self.vide = QLabel(wordWrap=True, textFormat=Qt.TextFormat.RichText)
@@ -427,10 +598,7 @@ class PanneauCircuit(QWidget):
         self.cartes = []
         for comp in self.circuit["composants"]:
             carte = CarteComposant(comp, t)
-            carte.setStyleSheet(f"#carteComposant {{ background:{t['surface']}; border:1px solid {t['bordure']}; "
-                                f"border-radius:10px; }} #titreComposant {{ font-weight:700; font-size:11pt; "
-                                f"background:transparent; color:{t['texte']}; border:none; padding:0; }}"
-                                f"#titreComposant:focus {{ border-bottom:1px solid {t['accent']}; }}")
+            carte.definir_niveau(None)
             carte.change.connect(self._modifie)
             carte.retirer.connect(self._retirer)
             carte.bibliotheque.connect(self.bibliotheque)
@@ -460,6 +628,7 @@ class PanneauCircuit(QWidget):
         self.chips.setVisible(vide and bool(self.dossier))
         self.schema.setVisible(not vide)
         self.b_grand.setVisible(not vide)
+        self.b_materiel.setVisible(not vide)
         self.resume.setVisible(not vide)
         self.saisie.setEnabled(bool(self.dossier))
         if not self.dossier:
@@ -477,8 +646,16 @@ class PanneauCircuit(QWidget):
             self.resume.setText(f"{n} composant{'s' if n > 1 else ''} · carte {self.cc['nom'] or 'non reconnue'}")
             if self.grand and self.grand.isVisible():
                 self.grand.maj(C.vers_montage(self.circuit, self.lecture, self.cc), t)
+        rang = {"grave": 0, "attention": 1, "info": 2}
+        pire: dict[str, str] = {}
+        for r in self.remarques:
+            if r.uid and rang[r.niveau] < rang.get(pire.get(r.uid), 3):
+                pire[r.uid] = r.niveau
         for carte in self.cartes:
             carte.maj(self.lecture, self.cc)
+            carte.definir_niveau(pire.get(carte.comp["uid"]))
+        if self.materiel and self.materiel.isVisible():
+            self.materiel.maj(C.materiel(self.circuit, self.lecture, self.cc))
         self._afficher_remarques(t)
 
     def _afficher_remarques(self, t):
@@ -504,6 +681,14 @@ class PanneauCircuit(QWidget):
             self.grand.maj(m, t)
         self.grand.show()
         self.grand.raise_()
+
+    def _materiel(self):
+        lignes = C.materiel(self.circuit, self.lecture, self.cc)
+        if self.materiel is None:
+            self.materiel = DialogueMateriel(self)
+        self.materiel.maj(lignes)
+        self.materiel.show()
+        self.materiel.raise_()
 
     # ------------------------------------------------------------------ pour le reste de l'appli
     def graves(self) -> list[str]:

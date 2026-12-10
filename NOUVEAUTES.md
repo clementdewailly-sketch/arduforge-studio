@@ -1,3 +1,23 @@
+## Nouveautés de la 1.15.0
+
+- **Deux sorties face à face** : le Circuit signale en rouge une broche que ton code met en sortie
+  (pinMode OUTPUT, analogWrite, tone) alors qu'un composant y envoie déjà son signal : Echo du HC-SR04,
+  bouton, potentiomètre, sortie d'un capteur, TX d'un module. Les deux sorties se court-circuitent et peuvent
+  abîmer la broche ; l'alerte apparaît aussi dans la Sortie et dans la fenêtre de téléversement.
+- **Contrôle des broches pour ESP32-S2 et ESP32-C6** (jusqu'ici non jugées), dans le code comme dans le Circuit :
+  - les broches reliées à la mémoire flash (GPIO 26 à 32 sur S2, 24 à 30 sur C6) : alerte rouge ;
+  - les lignes USB D-/D+ (GPIO 19 et 20 sur S2, 12 et 13 sur C6) : les utiliser coupe le port USB intégré ;
+  - les broches lues au démarrage (GPIO 0, 45, 46 sur S2 ; 8, 9, 15 sur C6) ;
+  - sur S2, le GPIO 46 en entrée seulement et l'ADC2 (GPIO 11 à 20) inutilisable avec le Wi-Fi ;
+    sur C6, analogRead seulement sur les GPIO 0 à 6.
+- **Liste du matériel** (bouton ☰ Matériel du panneau Circuit) : la carte, les composants, les résistances
+  en série et de tirage avec leur valeur pour ta carte, l'alimentation externe si besoin, la plaque d'essai et
+  le nombre de fils. À copier, ou à enregistrer en texte (.txt) ou en tableau pour Excel (.csv).
+- **Des fiches de composants plus lisibles** : une icône dessinée et une pastille colorée par catégorie
+  (sorties, capteurs, écrans, moteurs, communication…), dans les couleurs du thème choisi, et un liseré à gauche
+  de chaque fiche : rouge si le composant risque d'être abîmé, orange s'il y a une remarque, vert si tout va bien.
+- Correction : dans les fiches, les apostrophes des conseils et des dangers s'affichaient sous forme de code.
+
 ## Nouveautés de la 1.14.0
 
 - **Circuit du projet** (bouton ◫ Circuit, Outils > Circuit du projet, Ctrl+Shift+K) : la vue d'ensemble de ton

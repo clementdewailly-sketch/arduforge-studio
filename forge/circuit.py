@@ -16,6 +16,7 @@ RAILS = {"5V": 5.0, "3V3": 3.3, "EXT+": None}
 MASSES = ("GND", "EXT-")
 LIB_RAILS = {"5V": "5V", "3V3": "3,3 V", "GND": "GND", "EXT+": "Alim externe +", "EXT-": "Alim externe −"}
 BUDGET_5V = 450   # mA disponibles sur le 5V quand la carte est sur USB (500 mA moins la carte elle-même)
+SORTIES_COMPOSANT = {"entree", "analogique", "miso", "tx"}  # broches où seul le composant impose la tension
 
 # Bus par défaut de chaque carte (numéros de broche) : (SDA, SCL), (MOSI, MISO, SCK)
 _BUS = {
@@ -24,6 +25,7 @@ _BUS = {
     "Leonardo": ((2, 3), (16, 14, 15)), "Micro": ((2, 3), (16, 14, 15)),
     "ESP32": ((21, 22), (23, 19, 18)), "ESP8266": ((4, 5), (13, 12, 14)),
     "ESP32-S3": ((8, 9), (11, 13, 12)), "ESP32-C3": ((8, 9), (6, 5, 4)),
+    "ESP32-S2": ((8, 9), (35, 37, 36)), "ESP32-C6": ((23, 22), (19, 20, 21)),
 }
 _RAIL_3V3_MAX = {"Uno": 50, "Nano": 50, "Mega": 50, "Mega ADK": 50, "Leonardo": 50, "Micro": 50}
 
@@ -341,6 +343,15 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
             lib = libelle(cible, cc)
             if role not in BUS:
                 occupation.setdefault(cible, []).append((nom, bn, role))
+            # la carte en sortie sur une broche que le composant commande déjà : deux sorties face à face
+            if role in SORTIES_COMPOSANT:
+                fn = next((x.split()[0] for x in lecture.utilisees.get(cible, [])
+                           if x == "pinMode OUTPUT" or x.startswith(("analogWrite", "tone"))), None)
+                if fn:
+                    res.append(Remarque("grave", f"{nom} : {bn} envoie son signal sur {libelle(cible, cc)}, mais le "
+                                                 f"code met cette broche en sortie ({fn}). Les deux sorties se "
+                                                 "court-circuitent et peuvent abîmer la broche de la carte. Mets-la "
+                                                 "en entrée : pinMode(…, INPUT) ou INPUT_PULLUP.", uid))
             # niveaux logiques
             sortie = f.get("logique")
             v_sortie = v_comp if sortie == "alim" else sortie
@@ -491,3 +502,69 @@ def texte(circuit: dict, lecture: Lecture, cc: dict) -> str:
             parts.append(f"{b['nom']} → {libelle(cible, cc)}{via}")
         lignes.append(f"- {comp['nom']} ({f['nom']}) : " + ", ".join(parts))
     return "\n".join(lignes)
+
+
+# ==========================================================================
+# Liste du matériel
+# ==========================================================================
+def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, str]]:
+    """Ce qu'il faut sur la table pour câbler le circuit : [(quantité, article, détail)]."""
+    if not circuit["composants"]:
+        return []
+    comps: dict[str, list] = {}       # nom de la fiche -> [quantité, détail]
+    resistances: dict[str, list] = {}  # valeur -> [quantité, usages]
+    fils, externe = 0, None
+    for comp in circuit["composants"]:
+        f = fiche_de(comp)
+        li = liaisons(comp, lecture, cc)
+        ligne = comps.setdefault(f["nom"], [0, f"bibliothèque {f['bibliotheque']}" if f.get("bibliotheque") else ""])
+        ligne[0] += 1
+        for b in f["broches"]:
+            cible = li.get(b["nom"])
+            if cible is None:
+                continue
+            fils += 1
+            if cible == "EXT+":
+                p = plage(f, b)
+                externe = externe or p
+            if b.get("serie") and isinstance(cible, int):
+                r = resistances.setdefault(valeur_serie(b["serie"], cc), [0, []])
+                r[0] += 1
+                r[1].append(f"{comp['nom']} ({b['nom']}, en série)")
+        for genre, nom_b, val in f.get("tirages", []):
+            if li.get(nom_b) is not None:
+                r = resistances.setdefault(val, [0, []])
+                r[0] += 1
+                r[1].append(f"{comp['nom']} ({nom_b}, vers {"l'alimentation" if genre == "alim" else "la masse"})")
+                fils += 1
+    res = [(1, f"Carte {cc['nom']}" if cc["nom"] else "Carte", "avec son câble USB")]
+    res += [(q, nom, d) for nom, (q, d) in comps.items()]
+    res += [(q, f"Résistance {v}", ", ".join(u)) for v, (q, u) in sorted(resistances.items(), key=lambda x: _ohms(x[0]))]
+    if externe:
+        txt = f"{_v(externe[0])} à {_v(externe[1])}" if isinstance(externe, (list, tuple)) else "selon les composants"
+        res.append((1, "Alimentation externe", f"{txt} ; sa masse (−) reliée au GND de la carte"))
+        fils += 1
+    res.append((1, "Plaque d'essai (breadboard)", "830 points suffisent pour la plupart des montages"))
+    res.append((fils, "Fils de connexion", "mâle-mâle pour la plaque, mâle-femelle pour les modules à broches ; "
+                                           "prévois-en quelques-uns de plus"))
+    return res
+
+
+def _ohms(v: str) -> float:
+    m = re.match(r"\s*([\d.,]+)\s*([kKM]?)", v)
+    if not m:
+        return float("inf")
+    return float(m.group(1).replace(",", ".")) * {"": 1, "k": 1e3, "K": 1e3, "M": 1e6}[m.group(2)]
+
+
+def materiel_texte(lignes: list) -> str:
+    return "\n".join(f"{q} × {a}" + (f" — {d}" if d else "") for q, a, d in lignes)
+
+
+def materiel_csv(lignes: list) -> str:
+    """Tableau « ; » pour Excel (à enregistrer en UTF-8 avec BOM)."""
+    def cel(x) -> str:
+        x = str(x).replace('"', '""')
+        x = "'" + x if x[:1] in ("=", "+", "-", "@") else x  # jamais pris pour une formule par Excel
+        return f'"{x}"' if any(ch in x for ch in ';"\n') else x
+    return "\n".join(["quantité;article;détail"] + [f"{q};{cel(a)};{cel(d)}" for q, a, d in lignes]) + "\n"

@@ -25,7 +25,7 @@ CARTES = {  # premières parties du FQBN -> description des broches
     "arduino:avr:leonardo": _LEONARDO,
     "arduino:avr:micro": dict(_LEONARDO, nom="Micro"),
 }
-# ESP32 « classique » (pas les S2, S3, C3, C6…, dont les broches sont différentes)
+# ESP32 « classique » (pas les S2, S3, C3, C6…, décrits plus bas : leurs broches sont différentes)
 _ADC2_ESP32 = {0, 2, 4, 12, 13, 14, 15, 25, 26, 27}
 ESP32 = dict(
     nom="ESP32", max=39, existe=set(range(0, 20)) | {21, 22, 23, 25, 26, 27} | set(range(32, 40)),
@@ -76,6 +76,28 @@ ESP32C3 = dict(
                   "démarrer",
                8: "doit être à l'état haut au démarrage, sinon le téléversement échoue",
                9: "doit être à l'état haut au démarrage (à l'état bas, la carte attend un téléversement)"})
+# ESP32-S2 : comme le S3 pour la flash (26 à 32) et l'USB natif (19/20) ; GPIO 46 en entrée seulement
+_ADC2_S2 = set(range(11, 21))
+ESP32S2 = dict(
+    nom="ESP32-S2", max=46, existe=set(range(0, 22)) | set(range(26, 47)),
+    adc=set(range(1, 11)) | _ADC2_S2, adc2=_ADC2_S2, adc1_txt="GPIO 1 à 10", pwm=None, serie=(), entree_seule=(),
+    sans_sortie={46}, flash=set(range(26, 33)), gpio=True, usb={19: "D-", 20: "D+"},
+    noms={f"A{i}": i + 1 for i in range(20)},
+    interruptions=(set(range(0, 22)) | set(range(26, 47))) - set(range(26, 33)),
+    demarrage={0: "doit être à l'état haut au démarrage (à l'état bas, la carte attend un téléversement)",
+               45: "doit être à l'état bas au démarrage : à l'état haut, la mémoire flash est alimentée en 1,8 V "
+                   "et la carte ne démarre plus",
+               46: "doit être à l'état bas au démarrage, sinon le téléversement peut échouer"})
+# ESP32-C6 : GPIO 24 à 30 reliés à la flash, USB natif sur 12/13, un seul ADC (GPIO 0 à 6, sans souci de Wi-Fi)
+ESP32C6 = dict(
+    nom="ESP32-C6", max=30, existe=set(range(0, 31)),
+    adc=set(range(0, 7)), adc2=set(), pwm=None, serie=(), entree_seule=(),
+    flash=set(range(24, 31)), gpio=True, usb={12: "D-", 13: "D+"},
+    noms={f"A{i}": i for i in range(7)},
+    interruptions=set(range(0, 31)) - set(range(24, 31)),
+    demarrage={8: "doit être à l'état haut au démarrage, sinon le téléversement échoue",
+               9: "doit être à l'état haut au démarrage (à l'état bas, la carte attend un téléversement)",
+               15: "est lue au démarrage (choix du JTAG) : un composant qui la force peut perturber le démarrage"})
 _VARIANTES_ESP32 = re.compile(r"s2|s3|c[2-6]|h2|p4", re.I)
 # minuteries partagées (AVR) : tone() et la bibliothèque Servo coupent le PWM de certaines broches
 _MINUTERIES_328 = dict(tone={3, 11}, servo={9, 10})
@@ -118,7 +140,11 @@ def carte(fqbn: str) -> dict | None:
             return ESP32S3
         if {v.lower() for v in variante} == {"c3"}:
             return ESP32C3
-        return None  # S2, C6, H2, P4… : pas de jugement
+        if {v.lower() for v in variante} == {"s2"}:
+            return ESP32S2
+        if {v.lower() for v in variante} == {"c6"}:
+            return ESP32C6
+        return None  # H2, P4… : pas de jugement
     if parties[:2] == ["esp8266", "esp8266"]:
         return ESP8266
     return None
@@ -233,8 +259,8 @@ def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = Non
                                   "tirage interne. Ajoute une résistance externe (10 kΩ vers 3,3 V), sinon la "
                                   "lecture flotte au hasard.", cle=("pullup", n))
             else:
-                alerter(f, ligne, f"{fn}({arg}) : sur l'{c['nom']}, les GPIO 34 à 39 sont uniquement des entrées. "
-                                  "Elles ne peuvent rien commander : choisis une autre broche pour cette sortie.",
+                alerter(f, ligne, f"{fn}({arg}) : sur l'{c['nom']}, le {nom_broche(n)} est uniquement une entrée. "
+                                  "Il ne peut rien commander : choisis une autre broche pour cette sortie.",
                         cle=("sans_sortie", n))
         if n in c.get("demarrage", {}) and fn != "analogRead":
             alerter(f, ligne, f"{fn}({arg}) : le {nom_broche(n)} {c['demarrage'][n]}. Vérifie que ton montage ne "
