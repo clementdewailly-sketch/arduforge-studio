@@ -28,6 +28,16 @@ _BUS = {
     "ESP32-S2": ((8, 9), (35, 37, 36)), "ESP32-C6": ((23, 22), (19, 20, 21)),
 }
 _RAIL_3V3_MAX = {"Uno": 50, "Nano": 50, "Mega": 50, "Mega ADK": 50, "Leonardo": 50, "Micro": 50}
+# Courant qu'une broche peut fournir (mA) : conseillé, maximum absolu, total de toutes les broches (None = pas de
+# limite simple à contrôler). Fiches techniques ATmega328P / 2560 / 32U4, ESP32, ESP8266.
+_AVR_COURANT = (20, 40, 200)
+_ESP_COURANT = (20, 40, None)
+COURANT_BROCHES = {
+    "Uno": _AVR_COURANT, "Nano": _AVR_COURANT, "Pro Mini": _AVR_COURANT, "Mega": _AVR_COURANT,
+    "Mega ADK": _AVR_COURANT, "Leonardo": _AVR_COURANT, "Micro": _AVR_COURANT,
+    "ESP32": _ESP_COURANT, "ESP32-S2": _ESP_COURANT, "ESP32-S3": _ESP_COURANT, "ESP32-C3": _ESP_COURANT,
+    "ESP32-C6": _ESP_COURANT, "ESP8266": (12, 12, None),
+}
 
 
 # ==========================================================================
@@ -302,6 +312,7 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
     occupation: dict[int, list] = {}
     adresses: dict[int, list] = {}
     conso = {"5V": 0, "3V3": 0}
+    par_broche: dict[int, list] = {}   # {broche: [mA, [(nom, uid)]]} : composants alimentés par la broche elle-même
     externe = False
     for comp in circuit["composants"]:
         f, nom, uid = fiche_de(comp), comp["nom"], comp["uid"]
@@ -309,6 +320,13 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
         if f.get("source") == "claude" and not comp.get("verifie"):
             res.append(Remarque("attention", f"{nom} : fiche proposée par Claude, à comparer avec la fiche "
                                              "technique (datasheet) avant de brancher.", uid))
+        if not any(b["role"] in ("alim", "alim_ext") for b in f["broches"]) and f.get("courant"):
+            pins = [li.get(b["nom"]) for b in f["broches"] if b["role"] in ("sortie", "pwm")]
+            pins = [n for n in pins if isinstance(n, int)]
+            for n in pins:
+                x = par_broche.setdefault(n, [0, []])
+                x[0] += f["courant"] / len(pins)
+                x[1].append((nom, uid))
         rail = next((li[b["nom"]] for b in f["broches"] if b["role"] == "alim" and li.get(b["nom"])), None)
         v_comp = RAILS.get(rail) if rail else None
         for b in f["broches"]:
@@ -413,6 +431,7 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
     if m3 and conso["3V3"] > m3:
         res.append(Remarque("grave", f"La broche 3,3 V de la {cc['nom']} fournit environ {m3} mA ; les composants "
                                      f"en demandent {conso['3V3']} mA. Utilise un régulateur 3,3 V séparé."))
+    res += _courant_broches(cc, par_broche)
     if externe:
         res.append(Remarque("info", "Alimentation externe : relie sa masse (−) au GND de la carte, sinon les "
                                     "signaux n'ont pas de référence commune."))
@@ -430,6 +449,48 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
             vus.add(r.texte)
             uniques.append(r)
     return sorted(uniques, key=lambda r: ordre[r.niveau])
+
+
+def _courant_broches(cc: dict, par_broche: dict) -> list[Remarque]:
+    """Courant tiré directement des broches (LED, buzzer…) : par broche et pour toute la puce."""
+    lim = COURANT_BROCHES.get(cc["nom"])
+    if not lim or not par_broche:
+        return []
+    conseille, maxi, total = lim
+    res = []
+    for n, (ma, comps) in sorted(par_broche.items()):
+        qui, uid = ", ".join(q[0] for q in comps), comps[0][1]
+        if ma > maxi:
+            res.append(Remarque("grave", f"{libelle(n, cc)} fournit environ {ma:.0f} mA ({qui}) : au-delà de "
+                                         f"{maxi} mA, cette broche de la carte {cc['nom']} peut être détruite. Passe par un "
+                                         "transistor ou un module.", uid))
+        elif ma > conseille:
+            res.append(Remarque("attention", f"{libelle(n, cc)} fournit environ {ma:.0f} mA ({qui}) : plus que les "
+                                             f"{conseille} mA conseillés par broche. Un transistor ou un module "
+                                             "ménage la carte.", uid))
+    somme = sum(x[0] for x in par_broche.values())
+    if total and somme > total:
+        res.append(Remarque("grave", f"Les broches de la carte {cc['nom']} fournissent ensemble environ {somme:.0f} mA : "
+                                     f"la puce en supporte {total} mA au plus. Alimente une partie des composants "
+                                     "par des transistors ou une alimentation séparée."))
+    elif total and somme > total * 0.75:
+        res.append(Remarque("attention", f"Les broches de la carte {cc['nom']} fournissent ensemble environ {somme:.0f} mA, "
+                                         f"proche de la limite de {total} mA de la puce."))
+    return res
+
+
+def analyser_projet(projet) -> dict | None:
+    """Circuit d'un projet lu sur disque, avec ses contrôles (Accueil, app iPhone). None s'il est vide."""
+    circ = charger(projet.chemin)
+    if not circ["composants"]:
+        return None
+    fichiers = {str(f): f.read_text(encoding="utf-8", errors="replace") for f in projet.fichiers()}
+    cc = carte_circuit(projet.meta.get("fqbn", ""))
+    lec = lire_code(fichiers, circ, cc)
+    remarques = verifier(circ, lec, cc)
+    pire = next((r.niveau for r in remarques if r.niveau in ("grave", "attention")), "ok")
+    return {"circuit": circ, "lecture": lec, "cc": cc, "remarques": remarques, "niveau": pire,
+            "nb": len(circ["composants"])}
 
 
 def _v(x) -> str:

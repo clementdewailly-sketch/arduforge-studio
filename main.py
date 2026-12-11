@@ -25,6 +25,19 @@ def auto_test(app):
     lec = circuit.lire_code({"a.ino": "#define ECHO 18\n#define TRIG 5"}, circ, cc)
     if not any(r.niveau == "grave" for r in circuit.verifier(circ, lec, cc)):  # écho 5 V sur ESP32
         sys.exit(6)
+    circ2 = {"version": 1, "composants": []}  # buzzer actif (30 mA) directement sur une broche d'ESP8266
+    circuit.ajouter(circ2, composants.PAR_ID["buzzer_actif"])
+    cc2 = circuit.carte_circuit("esp8266:esp8266:nodemcuv2")
+    lec2 = circuit.lire_code({"a.ino": "#define BUZZER 5"}, circ2, cc2)
+    if not any(r.niveau == "grave" and "mA" in r.texte for r in circuit.verifier(circ2, lec2, cc2)):
+        sys.exit(7)
+    from forge.circuit_ui import DialogueSchema  # schéma enregistré en image (PNG)
+    from forge import theme
+    from PySide6.QtCore import QBuffer
+    tampon = QBuffer()
+    tampon.open(QBuffer.OpenModeFlag.WriteOnly)
+    if not DialogueSchema(circuit.vers_montage(circ, lec, cc), theme.get(theme.DEFAUT)).image(True).save(tampon, "PNG"):
+        sys.exit(8)
     # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
     srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
     cli = session.ClientSession(app)

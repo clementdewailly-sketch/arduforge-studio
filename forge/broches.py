@@ -150,6 +150,18 @@ def carte(fqbn: str) -> dict | None:
     return None
 
 
+def nom_carte(fqbn: str, noms: dict | None = None) -> str:
+    """Nom lisible d'une carte : celui d'arduino-cli s'il est connu, sinon déduit du FQBN."""
+    base = ":".join((fqbn or "").split(":")[:3])
+    if noms and (noms.get(fqbn) or noms.get(base)):
+        return noms.get(fqbn) or noms[base]
+    c = carte(fqbn)
+    if c:
+        return f"Arduino {c['nom']}" if c.get("avr") or c["nom"] in ("Leonardo", "Micro") else c["nom"]
+    parties = base.split(":")
+    return parties[2] if len(parties) == 3 and parties[2] else (fqbn or "")
+
+
 def constantes(tout: str) -> dict[str, set[str]]:
     """Noms de broches : #define LED 13, const int LED = 13, int led = 13 (jamais réaffecté).
 

@@ -5,13 +5,14 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QStringListModel, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QTableWidget,
-                               QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+                               QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from . import circuit as C
 from . import composants as K
+from . import theme as themes
 from .montage import Schema
 
 ORANGE = "#f59e0b"
@@ -302,15 +303,51 @@ class DialogueSchema(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Circuit du projet")
         self.resize(980, 760)
+        self.montage, self.t = montage, t
         zone = QScrollArea(widgetResizable=True)
         self.schema = Schema()
         self.schema.definir(montage, t)
         zone.setWidget(self.schema)
+        self.c_blanc = QCheckBox("Fond clair (pour imprimer)")
+        self.c_blanc.setToolTip("L'image est enregistrée en thème clair, quel que soit le thème de l'appli.")
+        b_image = QPushButton("Enregistrer l'image…")
+        b_image.setToolTip("Enregistre le schéma en PNG haute définition, pour le partager ou l'imprimer.")
+        b_image.clicked.connect(self._enregistrer_image)
+        bas = QHBoxLayout()
+        bas.addStretch()
+        bas.addWidget(self.c_blanc)
+        bas.addWidget(b_image)
         v = QVBoxLayout(self)
         v.addWidget(zone)
+        v.addLayout(bas)
 
     def maj(self, montage, t):
+        self.montage, self.t = montage, t
         self.schema.definir(montage, t)
+
+    def image(self, blanc: bool = False) -> QImage:
+        """Le schéma entier, à l'échelle 1 et en double résolution (net à l'impression et sur un écran HD)."""
+        s = Schema()
+        s.definir(self.montage, themes.get("papier") if blanc else self.t)
+        c = s._calcul
+        larg, haut = int(c["largeur"]), int(c["hauteur"])
+        s.setFixedSize(larg, haut)
+        img = QImage(larg * 2, haut * 2, QImage.Format.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(2)
+        img.fill(Qt.GlobalColor.white)
+        s.render(img)
+        s.deleteLater()
+        return img
+
+    def _enregistrer_image(self):
+        chemin, _ = QFileDialog.getSaveFileName(self, "Enregistrer le schéma du circuit",
+                                                str(Path.home() / "schema_circuit.png"), "Image PNG (*.png)")
+        if not chemin:
+            return
+        if not chemin.lower().endswith(".png"):
+            chemin += ".png"
+        if not self.image(self.c_blanc.isChecked()).save(chemin, "PNG"):
+            QMessageBox.warning(self, "Schéma", "Échec de l'enregistrement de l'image.")
 
 
 class DialogueMateriel(QDialog):

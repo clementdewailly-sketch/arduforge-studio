@@ -1,3 +1,21 @@
+## Nouveautés de la 1.16.0
+
+- **Courant tiré des broches** : le Circuit additionne le courant des composants branchés directement sur une
+  broche (LED, LED RGB, buzzer, fiches sans alimentation). Il signale :
+  - une broche au-delà des 20 mA conseillés (orange), ou de sa limite absolue (rouge : 40 mA sur Uno, Nano,
+    Mega, Leonardo, ESP32 ; 12 mA sur ESP8266) : passe alors par un transistor ou un module ;
+  - sur les cartes AVR (Uno, Nano, Pro Mini, Mega, Leonardo, Micro), un total de toutes les broches proche ou
+    au-delà des 200 mA que la puce supporte.
+  Les alertes rouges apparaissent aussi dans la Sortie et dans la fenêtre de téléversement.
+- **Liste du matériel dans l'app iPhone** : chaque projet affiche sa liste du matériel (carte, composants,
+  résistances avec leur valeur, fils), lisible même PC éteint, avec un bouton « Copier la liste ».
+- **Schéma du circuit en image** : bouton « Enregistrer l'image… » dans le grand format du schéma. Le PNG est en
+  double résolution, aux couleurs du thème ou sur fond clair pour l'imprimer.
+- **Un Accueil plus parlant** : chaque projet affiche le nom de sa carte en clair (« Arduino Uno » au lieu de
+  « arduino:avr:uno ») et une pastille Circuit avec le nombre de composants. Son point est vert si tout va bien,
+  orange s'il y a une remarque, rouge si le matériel risque d'être abîmé. L'app iPhone affiche aussi le nom
+  de la carte en clair.
+
 ## Nouveautés de la 1.15.0
 
 - **Deux sorties face à face** : le Circuit signale en rouge une broche que ton code met en sortie

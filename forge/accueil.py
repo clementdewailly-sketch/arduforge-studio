@@ -7,11 +7,14 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QLis
                                QStackedWidget, QStyle, QStyledItemDelegate, QTabBar, QVBoxLayout, QWidget)
 
 from . import NOM, __version__
+from . import circuit as C
 from . import theme as themes
+from .broches import nom_carte
 from .explorer import dessiner_badge
 from . import animations
 
-R_CHEMIN, R_TITRE, R_SOUS, R_META, R_BADGES, R_PUCE = (Qt.ItemDataRole.UserRole + i for i in range(6))
+R_CHEMIN, R_TITRE, R_SOUS, R_META, R_BADGES, R_PUCE, R_CIRCUIT = (Qt.ItemDataRole.UserRole + i for i in range(7))
+ORANGE = "#f59e0b"
 
 
 def _quand(ts: float) -> str:
@@ -81,7 +84,30 @@ class DelegueCarte(QStyledItemDelegate):
             p.setPen(QColor(t["accent"]))
             p.drawText(zone, Qt.AlignmentFlag.AlignCenter, puce)
         ecrire(r.top() + 35, 20, index.data(R_SOUS) or "—", t["texte2"], 13)
-        ecrire(r.top() + 55, 18, index.data(R_META) or "", t["texte3"], 11)
+        # pastille Circuit en bas à droite : nombre de composants, point coloré selon le pire contrôle
+        lc = 0
+        circuit = index.data(R_CIRCUIT)
+        if circuit:
+            nb, niveau = circuit
+            texte = f"◫ {nb} composant{'s' if nb > 1 else ''}"
+            f = QFont(base)
+            f.setPixelSize(11)
+            f.setBold(True)
+            p.setFont(f)
+            lc = p.fontMetrics().horizontalAdvance(texte) + 34
+            zone = QRectF(r.right() - lc - 16, r.top() + 55, lc, 20)
+            point = QColor({"grave": t["erreur"], "attention": ORANGE}.get(niveau, t["succes"]))
+            fond = QColor(point)
+            fond.setAlphaF(0.13)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(fond)
+            p.drawRoundedRect(zone, 10, 10)
+            p.setBrush(point)
+            p.drawEllipse(QRectF(zone.left() + 10, zone.center().y() - 3.5, 7, 7))
+            p.setPen(QColor(t["texte2"]))
+            p.drawText(zone.adjusted(22, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, texte)
+            lc += 12
+        ecrire(r.top() + 55, 18, index.data(R_META) or "", t["texte3"], 11, w=largeur - lc)
         p.restore()
 
 
@@ -143,6 +169,7 @@ class Accueil(QWidget):
         self.theme = themes.get(themes.DEFAUT)
         self.projet_courant = None
         self.objets: dict[str, object] = {}
+        self._circuits: dict[str, tuple] = {}  # chemin -> (signature des fichiers, pastille)
 
         # --- en-tête -------------------------------------------------------
         logo = QLabel()
@@ -222,7 +249,20 @@ class Accueil(QWidget):
         centre.addStretch()
 
     # --- données -------------------------------------------------------------
-    def definir(self, projets, projet_courant, modules):
+    def _circuit(self, p):
+        """(nombre de composants, pire niveau) du circuit du projet, recalculé seulement s'il a changé."""
+        try:
+            fichiers = [*p.fichiers(), p.chemin / C.FICHIER]
+            signature = (p.meta.get("fqbn", ""), tuple(f.stat().st_mtime for f in fichiers if f.exists()))
+            cle = str(p.chemin)
+            if self._circuits.get(cle, (None,))[0] != signature:
+                a = C.analyser_projet(p)
+                self._circuits[cle] = (signature, (a["nb"], a["niveau"]) if a else None)
+            return self._circuits[cle][1]
+        except Exception:  # la pastille ne doit jamais empêcher l'Accueil de s'afficher
+            return None
+
+    def definir(self, projets, projet_courant, modules, noms_cartes=None):
         self.projet_courant = projet_courant
         self.retour.setVisible(projet_courant is not None)
         self.objets = {}
@@ -243,7 +283,9 @@ class Accueil(QWidget):
                 meta += f"  ·  téléversé {dc.get('date', '')[:10]}"
             if projet_courant and p.chemin == projet_courant.chemin:
                 meta = "● ouvert  ·  " + meta
-            self._ajouter(lp, p, p.nom, p.meta.get("description", ""), meta, puce=p.meta.get("fqbn") or "carte ?")
+            fqbn = p.meta.get("fqbn", "")
+            self._ajouter(lp, p, p.nom, p.meta.get("description", ""), meta,
+                          puce=nom_carte(fqbn, noms_cartes) if fqbn else "carte ?", circuit=self._circuit(p))
         self.projets.vide.setText("Aucun projet pour l'instant : clique sur « ＋ Nouveau projet ».")
 
         lm = self.modules.liste
@@ -264,12 +306,12 @@ class Accueil(QWidget):
         self.b_ajouter.setText(f"Ajouter à {projet_courant.nom}" if projet_courant else "Ajouter au projet")
         self._maj_boutons()
 
-    def _ajouter(self, liste, objet, titre, sous, meta, badges=None, puce=""):
+    def _ajouter(self, liste, objet, titre, sous, meta, badges=None, puce="", circuit=None):
         it = QListWidgetItem(liste)
         cle = str(objet.chemin)
         self.objets[cle] = objet
         for role, val in ((R_CHEMIN, cle), (R_TITRE, titre), (R_SOUS, sous), (R_META, meta),
-                          (R_BADGES, badges or []), (R_PUCE, puce)):
+                          (R_BADGES, badges or []), (R_PUCE, puce), (R_CIRCUIT, circuit)):
             it.setData(role, val)
 
     def _maj_boutons(self):

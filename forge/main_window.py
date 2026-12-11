@@ -450,7 +450,7 @@ class FenetrePrincipale(QMainWindow):
             modules = biblio.lister_modules(self.racine)
         except OSError:
             modules = []
-        self.accueil.definir(projets, self.projet, modules)
+        self.accueil.definir(projets, self.projet, modules, {c["fqbn"]: c["name"] for c in self.cartes})
 
     def _action_explorateur(self, cle, arg):
         {"nouveau_projet": self.nouveau_projet, "nouveau_module": self.nouvel_entete,
@@ -955,6 +955,7 @@ class FenetrePrincipale(QMainWindow):
     def charger_cartes(self):
         def fin(cartes):
             self.cartes = cartes
+            self.rafraichir_projets()  # noms lisibles des cartes sur l'Accueil
             self.cb_carte.clear()
             for c in cartes:
                 self.cb_carte.addItem(f"{c['name']}  ({c['fqbn']})", c["fqbn"])

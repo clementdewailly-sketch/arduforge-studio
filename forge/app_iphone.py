@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .bibliotheque import lister_modules
+from .broches import nom_carte
 from .completion import couleurs_symboles
 from .explorer import BADGES, EXT_H, EXT_SRC, fichier_associe, role
 from .project import lister_projets
@@ -49,20 +50,18 @@ def _fichiers(fichiers: dict[str, Path], t, projet=None) -> list[dict]:
     return res
 
 
-def _circuit(p) -> str:
-    """Résumé du circuit (composants et liaisons) pour le consulter à côté de la plaque d'essai."""
+def _circuit(p) -> tuple[str, list]:
+    """Résumé du circuit (composants et liaisons) et liste du matériel, pour câbler téléphone en main."""
     from . import circuit as C
     try:
-        circ = C.charger(p.chemin)
-        if not circ["composants"]:
-            return ""
-        fichiers = {str(f): f.read_text(encoding="utf-8", errors="replace") for f in p.fichiers()}
-        cc = C.carte_circuit(p.meta.get("fqbn", ""))
-        lec = C.lire_code(fichiers, circ, cc)
-        graves = [r.texte for r in C.verifier(circ, lec, cc) if r.niveau == "grave"]
-        return C.texte(circ, lec, cc) + "".join(f"\n⚠ {g}" for g in graves)
+        a = C.analyser_projet(p)
+        if not a:
+            return "", []
+        graves = [r.texte for r in a["remarques"] if r.niveau == "grave"]
+        resume = C.texte(a["circuit"], a["lecture"], a["cc"]) + "".join(f"\n⚠ {g}" for g in graves)
+        return resume, [list(x) for x in C.materiel(a["circuit"], a["lecture"], a["cc"])]
     except Exception:  # le résumé ne doit jamais empêcher l'app de se mettre à jour
-        return ""
+        return "", []
 
 
 def donnees(racine, t: dict) -> dict:
@@ -75,8 +74,10 @@ def donnees(racine, t: dict) -> dict:
         elif m.get("derniere_compilation"):
             dc = m["derniere_compilation"]
             etat = ("✓ Compilé" if dc.get("ok") else "✗ Erreur de compilation") + f" le {_quand(dc.get('date'))}"
-        projets.append({"nom": p.nom, "description": m.get("description", ""), "carte": m.get("fqbn", ""),
-                        "notes": m.get("notes", ""), "etat": etat, "circuit": _circuit(p),
+        resume, materiel = _circuit(p)
+        projets.append({"nom": p.nom, "description": m.get("description", ""),
+                        "carte": nom_carte(m.get("fqbn", "")), "notes": m.get("notes", ""), "etat": etat,
+                        "circuit": resume, "materiel": materiel,
                         "fichiers": _fichiers({f.relative_to(p.chemin).as_posix(): f for f in p.fichiers()}, t, p)})
     modules = []
     for mo in lister_modules(racine):
@@ -190,6 +191,12 @@ function vueConteneur(genre, nom) {
   if (genre === 'p') h += `<div class=meta><span class=puce>${esc(o.carte || 'carte non choisie')}</span>${o.etat ? `<span>${esc(o.etat)}</span>` : ''}</div>`;
   h += '</div>';
   if (o.circuit) h += `<div class=section>Circuit</div><div class=notes>${esc(o.circuit)}</div>`;
+  if (o.materiel && o.materiel.length) {
+    h += `<div class=section><span>Matériel</span><span>${o.materiel.length}</span></div><div class=groupe>` +
+      o.materiel.map(m => `<div class=ligne><span class=qte>${esc(m[0])}×</span><div><div class=nom>${esc(m[1])}</div>
+      ${m[2] ? `<div class=role>${esc(m[2])}</div>` : ''}</div></div>`).join('') +
+      '</div><div class=actions style="grid-template-columns:1fr"><a class=action href="#" id=copierMat>⧉ Copier la liste</a></div>';
+  }
   if (o.notes) h += `<div class=section>Notes</div><div class=notes>${esc(o.notes)}</div>`;
   for (const g of ['Programme', 'Modules', 'Autres fichiers']) {
     const fs = o.fichiers.filter(x => x.groupe === g); if (!fs.length) continue;
@@ -224,6 +231,11 @@ function afficher() {
   const p = $('#partager');
   if (p) p.addEventListener('click', async (e) => { e.preventDefault();
     try { await navigator.share({title: $('#titre').textContent, text: texteFichier()}); } catch (err) {} });
+  const cm = $('#copierMat');
+  if (cm) cm.addEventListener('click', async (e) => { e.preventDefault();
+    const o = trouver('p', morceaux[1]);
+    const txt = o.materiel.map(m => `${m[0]} × ${m[1]}${m[2] ? ' — ' + m[2] : ''}`).join('\n');
+    try { await navigator.clipboard.writeText(txt); cm.textContent = '✓ Copiée'; } catch (err) {} });
   const cp = $('#copier');
   if (cp) cp.addEventListener('click', async (e) => { e.preventDefault();
     try { await navigator.clipboard.writeText(texteFichier()); cp.textContent = '✓ Copié'; } catch (err) {} });

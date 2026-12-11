@@ -102,6 +102,8 @@ border-bottom:1px solid var(--bordure)}
 .badge{min-width:38px;text-align:center;border-radius:7px;padding:3px 5px;font-size:11px;font-weight:800}
 .nom{font-weight:600}.role{color:var(--texte2);font-size:13px}
 .chevron{margin-left:auto;color:var(--texte3)}
+.qte{min-width:34px;text-align:center;border-radius:8px;padding:3px 6px;font-size:13px;font-weight:800;
+color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
 .notes{white-space:pre-wrap;background:var(--surface);border:1px solid var(--bordure);border-radius:14px;
 padding:12px 14px;font-size:15px}
 .info{background:var(--surface);border:1px solid var(--bordure);border-radius:14px;padding:12px 14px;
