@@ -31,13 +31,33 @@ def auto_test(app):
     lec2 = circuit.lire_code({"a.ino": "#define BUZZER 5"}, circ2, cc2)
     if not any(r.niveau == "grave" and "mA" in r.texte for r in circuit.verifier(circ2, lec2, cc2)):
         sys.exit(7)
+    circ3 = {"version": 1, "composants": [], "ext_tension": 12.0}  # servo MG996R sur une alim externe de 12 V
+    circuit.ajouter(circ3, composants.PAR_ID["mg996r"])
+    cc3 = circuit.carte_circuit("arduino:avr:uno")
+    lec3 = circuit.lire_code({"a.ino": "#define SERVO 9"}, circ3, cc3)
+    if not any(r.niveau == "grave" and "12 V" in r.texte for r in circuit.verifier(circ3, lec3, cc3)):
+        sys.exit(9)
+    circ4 = {"version": 1, "composants": []}  # 6 buzzers actifs sur D5 à D10 d'un Uno : groupe B/D5–D7 dépassé
+    for n in range(5, 11):
+        circuit.ajouter(circ4, composants.PAR_ID["buzzer_actif"])["liaisons"]["+"] = n
+    lec4 = circuit.lire_code({"a.ino": ""}, circ4, cc3)
+    if not any(r.niveau == "grave" and "groupe" in r.texte for r in circuit.verifier(circ4, lec4, cc3)):
+        sys.exit(10)
+    from forge.serial_monitor import diagnostic  # redémarrages expliqués dans le moniteur série
+    if (diagnostic("Brownout detector was triggered") or ("",))[0] != "alim" or diagnostic("rst:0x1 (POWERON_RESET)"):
+        sys.exit(11)
     from forge.circuit_ui import DialogueSchema  # schéma enregistré en image (PNG)
     from forge import theme
     from PySide6.QtCore import QBuffer
     tampon = QBuffer()
     tampon.open(QBuffer.OpenModeFlag.WriteOnly)
-    if not DialogueSchema(circuit.vers_montage(circ, lec, cc), theme.get(theme.DEFAUT)).image(True).save(tampon, "PNG"):
+    dlg = DialogueSchema(circuit.vers_montage(circ, lec, cc), theme.get(theme.DEFAUT))
+    if not dlg.image(True).save(tampon, "PNG"):
         sys.exit(8)
+    r = dlg.schema._calcul["ids"].get("c1")  # schéma interactif : le composant est trouvé sous la souris
+    dlg.schema.resize(int(dlg.schema._calcul["largeur"]), int(dlg.schema._calcul["hauteur"]))
+    if r is None or dlg.schema.composant_en(r.center()) != "c1":
+        sys.exit(12)
     # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
     srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
     cli = session.ClientSession(app)

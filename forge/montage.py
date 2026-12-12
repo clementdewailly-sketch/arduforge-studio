@@ -511,6 +511,7 @@ class Schema(QWidget):
     PAS = 16
     X_GAUCHE = 166.0
     ZONE_R = 118
+    clic_composant = Signal(str)  # schéma interactif : id du composant cliqué
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -518,10 +519,21 @@ class Schema(QWidget):
         self.t = themes.get(themes.DEFAUT)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._calcul = None
+        self.interactif = False
+        self.survol = None      # id du composant mis en avant (survol de la souris)
+        self.fondu = 0.0        # 0 = schéma normal, 1 = composant survolé en avant, le reste estompé
+        self._anim = None
+
+    def activer_survol(self):
+        """Survol d'un composant : ses fils s'illuminent, le reste s'estompe ; clic = clic_composant(id)."""
+        self.interactif = True
+        self.setMouseTracking(True)
 
     def definir(self, montage, t):
         self.montage, self.t = montage, t
         self._calcul = self._disposer()
+        if self.survol and self.survol not in self._calcul["ids"]:
+            self.survol, self.fondu = None, 0.0
         largeur = self.width() if self.isVisible() else self._calcul["largeur"]
         self.setMinimumHeight(int(self._calcul["hauteur"] * min(1.0, largeur / self._calcul["largeur"])))
         self.updateGeometry()
@@ -583,7 +595,61 @@ class Schema(QWidget):
         lanes = {k: x_couloir + rang * self.PAS for rang, k in enumerate(ordre)}
         return {"pos_g": pos_g, "pos_d": pos_d, "boites": b_g + b_d, "branches": branches, "lanes": lanes,
                 "res": res, "en_ligne": en_ligne, "x_comp": x_comp, "composants": composants,
-                "hauteur": max(bas_g, bas_d) + 24, "largeur": x_comp + lc + 16, "lc": lc}
+                "hauteur": max(bas_g, bas_d) + 24, "largeur": x_comp + lc + 16, "lc": lc,
+                "ids": {c["id"]: r for c, (_, r, _) in zip(composants, b_d)}}
+
+    # --- survol (schéma interactif) ------------------------------------------
+    def composant_en(self, pos) -> str | None:
+        """Id du composant sous un point du widget (hors résistances ajoutées par le dessin)."""
+        if not self._calcul:
+            return None
+        e = min(1.0, self.width() / self._calcul["largeur"]) or 1.0
+        pt = QPointF(pos.x() / e, pos.y() / e)
+        return next((i for i, r in self._calcul["ids"].items() if not i.startswith("_r") and r.contains(pt)), None)
+
+    def _mettre_en_avant(self, cid):
+        if cid == self.survol and (cid is None or self.fondu > 0):
+            return
+        from .animations import Anim, duree
+        if self._anim:
+            self._anim.stop()
+            self._anim = None
+        if cid:
+            self.survol = cid
+            fin, arrivee = None, 1.0
+        else:
+            fin, arrivee = lambda: setattr(self, "survol", None), 0.0
+        d = duree(210 if cid else 140)
+        if d <= 0:
+            self.fondu = arrivee
+            if fin:
+                fin()
+            self.update()
+            return
+
+        def pas(v):
+            self.fondu = v
+            self.update()
+        self._anim = Anim(self, d, pas, fin, depart=self.fondu, arrivee=arrivee).start()
+
+    def mouseMoveEvent(self, e):
+        if self.interactif:
+            cid = self.composant_en(e.position())
+            self.setCursor(Qt.CursorShape.PointingHandCursor if cid else Qt.CursorShape.ArrowCursor)
+            self._mettre_en_avant(cid)
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self.interactif:
+            self._mettre_en_avant(None)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        cid = self.composant_en(e.position()) if self.interactif else None
+        if cid and e.button() == Qt.MouseButton.LeftButton:
+            self.clic_composant.emit(cid)
+            return
+        super().mousePressEvent(e)
 
     @staticmethod
     def _cout(a, b):
@@ -652,12 +718,29 @@ class Schema(QWidget):
         p.setFont(police)
         fm = QFontMetrics(police)
         sombre = t["sombre"]
+        # schéma interactif : composant survolé et réseaux qui le touchent en avant, le reste estompé
+        sel = self.survol if self.fondu > 0 else None
+        estompe = 1.0 - 0.72 * self.fondu
+        r_sel = c["ids"].get(sel) if sel else None
+        allumes = {k for k, br in enumerate(c["branches"]) if sel and any(b.startswith(sel + ".") for _, _, b in br)}
+
+        def opacite(lumineux):
+            p.setOpacity(1.0 if not sel or lumineux else estompe)
 
         for titre, r, genre in c["boites"]:
             fond = {"carte": "#0f5e73" if sombre else "#d9f0f5", "ext": "#5a3a12" if sombre else "#fbeacd"}
+            opacite(genre != "comp" and genre != "resistance" or r == r_sel)
             p.setPen(QPen(QColor(t["bordure"]), 1.2))
             p.setBrush(QColor(fond.get(genre, t["surface"])))
             p.drawRoundedRect(r, 8, 8)
+            if r == r_sel:  # cadre lumineux aux couleurs de l'accent
+                halo = QColor(t["accent"])
+                halo.setAlphaF(0.28 * self.fondu)
+                p.setPen(QPen(halo, 6))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(r.adjusted(-2, -2, 2, 2), 10, 10)
+                p.setPen(QPen(QColor(t["accent"]), 1.2 + 0.8 * self.fondu))
+                p.drawRoundedRect(r, 8, 8)
             p.setPen(QColor("#ffffff" if sombre and genre in fond else t["texte"]))
             f = QFont(police)
             f.setBold(True)
@@ -666,6 +749,7 @@ class Schema(QWidget):
                        fm.elidedText(titre, Qt.TextElideMode.ElideRight, int(r.width() - 20)))
             p.setFont(police)
 
+        p.setOpacity(1.0)
         pwm = self.montage.get("pwm_cles")
         for cle, (y, lib) in c["pos_g"].items():
             if (cle in pwm) if pwm is not None else (cle.startswith("D") and int(cle[1:]) in PWM_UNO):
@@ -674,6 +758,7 @@ class Schema(QWidget):
             p.drawText(QRectF(self.X_GAUCHE - 140, y - 10, 128, 20),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, lib)
         for cle, (y, lib) in c["pos_d"].items():
+            opacite(not sel or cle.startswith(sel + "."))
             p.setPen(QColor(t["texte"]))
             p.drawText(QRectF(c["x_comp"] + 12, y - 10, c["lc"] - 18, 20), Qt.AlignmentFlag.AlignVCenter,
                        fm.elidedText(lib, Qt.TextElideMode.ElideRight, int(c["lc"] - 20)))
@@ -702,29 +787,40 @@ class Schema(QWidget):
                     xr = c["x_comp"] - self.ZONE_R / 2 + 8
                     chemin.moveTo(x, y)
                     chemin.lineTo(c["x_comp"], y)
-                    resistances.append((xr, y, via, coul))
+                    resistances.append((xr, y, via, coul, k))
                 else:
                     chemin.moveTo(x, y)
                     chemin.lineTo(self.X_GAUCHE if cote == -1 else c["x_comp"], y)
-                points.append((self.X_GAUCHE if cote == -1 else c["x_comp"], y, coul, 3.2))
+                points.append((self.X_GAUCHE if cote == -1 else c["x_comp"], y, coul, 3.2, k))
             # point de jonction : là où plus de deux fils se rejoignent
             if len(br) >= 3:
                 for y, _, _ in br:
-                    points.append((x, y, coul, 3.6))
+                    points.append((x, y, coul, 3.6, k))
             fils.append((k, chemin, coul))
 
-        for k, chemin, coul in sorted(fils, key=lambda f: c["lanes"][f[0]]):
+        # fils allumés dessinés en dernier, par-dessus les autres
+        for k, chemin, coul in sorted(fils, key=lambda f: (f[0] in allumes, c["lanes"][f[0]])):
+            allume = k in allumes
+            opacite(allume)
             p.setBrush(Qt.BrushStyle.NoBrush)
+            if allume:  # halo autour du fil
+                halo = QColor(coul)
+                halo.setAlphaF(0.30 * self.fondu)
+                p.setPen(QPen(halo, 8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.drawPath(chemin)
             p.setPen(QPen(QColor(t["editeur"]), 6.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap,
                           Qt.PenJoinStyle.MiterJoin))
             p.drawPath(chemin)  # liseré : un fil qui passe par-dessus ne « touche » pas l'autre
-            p.setPen(QPen(coul, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setPen(QPen(coul, 2.4 + (1.0 * self.fondu if allume else 0), Qt.PenStyle.SolidLine,
+                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.drawPath(chemin)
         p.setPen(Qt.PenStyle.NoPen)
-        for x, y, coul, r in points:
+        for x, y, coul, r, k in points:
+            opacite(k in allumes)
             p.setBrush(coul)
             p.drawEllipse(QPointF(x, y), r, r)
-        for xr, y, via, coul in resistances:
+        for xr, y, via, coul, k in resistances:
+            opacite(k in allumes)
             p.setPen(QPen(coul, 1.6))
             p.setBrush(QColor(t["surface"]))
             p.drawRect(QRectF(xr - 20, y - 6, 40, 12))

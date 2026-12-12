@@ -38,6 +38,18 @@ COURANT_BROCHES = {
     "ESP32": _ESP_COURANT, "ESP32-S2": _ESP_COURANT, "ESP32-S3": _ESP_COURANT, "ESP32-C3": _ESP_COURANT,
     "ESP32-C6": _ESP_COURANT, "ESP8266": (12, 12, None),
 }
+# Groupes de broches de la puce dont la somme des courants fournis (IOH) est limitée (fiches techniques
+# ATmega328P et ATmega2560, notes des caractéristiques DC) : [(broches, mA max, ports)].
+_GROUPES_328P = [(set(range(14, 20)) | set(range(0, 5)), 150, "C0–C5 et D0–D4"),
+                 (set(range(5, 14)), 150, "B0–B5 et D5–D7")]
+_GROUPES_2560 = [({14, 15, 39} | set(range(22, 30)), 200, "J, A et G2"),
+                 (set(range(30, 38)) | {18, 19, 20, 21, 38, 40, 41} | set(range(42, 50)), 200, "C, D, L, G0 et G1"),
+                 ({6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 50, 51, 52, 53}, 200, "B, H, G3 et G4"),
+                 ({0, 1, 2, 3, 4, 5}, 100, "E et G5"),
+                 (set(range(54, 70)), 100, "F et K")]
+GROUPES_BROCHES = {"Uno": _GROUPES_328P, "Nano": _GROUPES_328P, "Pro Mini": _GROUPES_328P,
+                   "Mega": _GROUPES_2560, "Mega ADK": _GROUPES_2560}
+TENSION_EXT = (1.0, 60.0)  # tensions acceptées pour l'alimentation externe (V)
 
 
 # ==========================================================================
@@ -110,7 +122,11 @@ def charger(dossier) -> dict:
                          if v is None or isinstance(v, int) or v in (*RAILS, *MASSES, "")}
         x["nom"] = str(x.get("nom") or fiche_de(x)["court"])[:60]
         comps.append(x)
-    return {"version": 1, "composants": comps}
+    res = {"version": 1, "composants": comps}
+    t = d.get("ext_tension") if isinstance(d, dict) else None
+    if isinstance(t, (int, float)) and not isinstance(t, bool) and TENSION_EXT[0] <= t <= TENSION_EXT[1]:
+        res["ext_tension"] = float(t)
+    return res
 
 
 def enregistrer(dossier, circuit: dict):
@@ -252,6 +268,13 @@ def plage(fiche, b):
     return b.get("plage") or fiche.get("alim")
 
 
+def tension_rail(cible, circuit: dict):
+    """Tension d'un rail en volts ; celle de l'alimentation externe est celle indiquée dans le circuit."""
+    if cible == "EXT+":
+        return circuit.get("ext_tension")
+    return RAILS.get(cible)
+
+
 def rail_auto(fiche: dict, b: dict, cc: dict) -> str:
     if b["role"] == "alim_ext":
         return "EXT+"
@@ -284,6 +307,12 @@ def liaisons(comp: dict, lecture: Lecture, cc: dict) -> dict:
         else:
             res[nom] = auto.get(nom)
     return res
+
+
+def utilise_externe(circuit: dict, lecture: Lecture, cc: dict) -> bool:
+    """Un composant au moins est relié à l'alimentation externe."""
+    return any(v in ("EXT+", "EXT-") for comp in circuit["composants"]
+               for v in liaisons(comp, lecture, cc).values())
 
 
 def valeur_serie(v: str, cc) -> str:
@@ -328,18 +357,18 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
                 x[0] += f["courant"] / len(pins)
                 x[1].append((nom, uid))
         rail = next((li[b["nom"]] for b in f["broches"] if b["role"] == "alim" and li.get(b["nom"])), None)
-        v_comp = RAILS.get(rail) if rail else None
+        v_comp = tension_rail(rail, circuit) if rail else None
         for b in f["broches"]:
             cible, role, bn = li.get(b["nom"]), b["role"], b["nom"]
             if role in ("alim", "alim_ext") and cible in RAILS:
                 externe |= cible == "EXT+"
-                p, v = plage(f, b), RAILS[cible]
+                p, v = plage(f, b), tension_rail(cible, circuit)
                 if v is not None and p:
                     if v > p[1] + 0.05:
-                        res.append(Remarque("grave", f"{nom} : {bn} sur {LIB_RAILS[cible]}, mais il supporte "
+                        res.append(Remarque("grave", f"{nom} : {bn} sur {_lib_rail(cible, v)}, mais il supporte "
                                                      f"{_v(p[1])} au plus. Il risque d'être détruit.", uid))
                     elif v < p[0] - 0.05:
-                        res.append(Remarque("attention", f"{nom} : {bn} sur {LIB_RAILS[cible]}, il lui faut au "
+                        res.append(Remarque("attention", f"{nom} : {bn} sur {_lib_rail(cible, v)}, il lui faut au "
                                                          f"moins {_v(p[0])} pour fonctionner.", uid))
                 if cible in conso and role == "alim":
                     conso[cible] += f.get("courant") or 0
@@ -432,6 +461,10 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
         res.append(Remarque("grave", f"La broche 3,3 V de la {cc['nom']} fournit environ {m3} mA ; les composants "
                                      f"en demandent {conso['3V3']} mA. Utilise un régulateur 3,3 V séparé."))
     res += _courant_broches(cc, par_broche)
+    if externe and not circuit.get("ext_tension"):
+        res.append(Remarque("attention", "Alimentation externe : indique sa tension (champ « Alim externe » du "
+                                         "panneau Circuit) pour que les composants branchés dessus soient "
+                                         "contrôlés."))
     if externe:
         res.append(Remarque("info", "Alimentation externe : relie sa masse (−) au GND de la carte, sinon les "
                                     "signaux n'ont pas de référence commune."))
@@ -476,6 +509,22 @@ def _courant_broches(cc: dict, par_broche: dict) -> list[Remarque]:
     elif total and somme > total * 0.75:
         res.append(Remarque("attention", f"Les broches de la carte {cc['nom']} fournissent ensemble environ {somme:.0f} mA, "
                                          f"proche de la limite de {total} mA de la puce."))
+    for pins, maxi_g, ports in GROUPES_BROCHES.get(cc["nom"], []):
+        dans = {n: x for n, x in par_broche.items() if n in pins}
+        s_g = sum(x[0] for x in dans.values())
+        if not dans or s_g <= maxi_g * 0.75:
+            continue
+        libs = ", ".join(libelle(n, cc) for n in sorted(dans))
+        uid = next(iter(dans.values()))[1][0][1]
+        if s_g > maxi_g:
+            res.append(Remarque("grave", f"Les broches {libs} font partie du même groupe de la puce (ports {ports}) "
+                                         f"et fournissent ensemble environ {s_g:.0f} mA : ce groupe en supporte "
+                                         f"{maxi_g} mA au plus. Répartis les composants sur d'autres broches ou "
+                                         "passe par des transistors.", uid))
+        else:
+            res.append(Remarque("attention", f"Les broches {libs} (ports {ports}) fournissent ensemble environ "
+                                             f"{s_g:.0f} mA, proche de la limite de {maxi_g} mA de ce groupe de la "
+                                             "puce.", uid))
     return res
 
 
@@ -491,6 +540,10 @@ def analyser_projet(projet) -> dict | None:
     pire = next((r.niveau for r in remarques if r.niveau in ("grave", "attention")), "ok")
     return {"circuit": circ, "lecture": lec, "cc": cc, "remarques": remarques, "niveau": pire,
             "nb": len(circ["composants"])}
+
+
+def _lib_rail(cible, v) -> str:
+    return f"{LIB_RAILS[cible]} ({_v(v)})" if cible == "EXT+" else LIB_RAILS[cible]
 
 
 def _v(x) -> str:
@@ -562,6 +615,8 @@ def texte(circuit: dict, lecture: Lecture, cc: dict) -> str:
             via = f" via {valeur_serie(b['serie'], cc)}" if b.get("serie") and isinstance(cible, int) else ""
             parts.append(f"{b['nom']} → {libelle(cible, cc)}{via}")
         lignes.append(f"- {comp['nom']} ({f['nom']}) : " + ", ".join(parts))
+    if circuit.get("ext_tension") and utilise_externe(circuit, lecture, cc):
+        lignes.append(f"Alimentation externe : {_v(circuit['ext_tension'])}")
     return "\n".join(lignes)
 
 
@@ -603,6 +658,9 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
     res += [(q, f"Résistance {v}", ", ".join(u)) for v, (q, u) in sorted(resistances.items(), key=lambda x: _ohms(x[0]))]
     if externe:
         txt = f"{_v(externe[0])} à {_v(externe[1])}" if isinstance(externe, (list, tuple)) else "selon les composants"
+        if circuit.get("ext_tension"):
+            txt = f"{_v(circuit['ext_tension'])} (composants : {txt})" if isinstance(externe, (list, tuple)) \
+                else _v(circuit["ext_tension"])
         res.append((1, "Alimentation externe", f"{txt} ; sa masse (−) reliée au GND de la carte"))
         fils += 1
     res.append((1, "Plaque d'essai (breadboard)", "830 points suffisent pour la plupart des montages"))

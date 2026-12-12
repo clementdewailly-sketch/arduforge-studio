@@ -4,12 +4,14 @@ import json
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QStringListModel, Qt, QTimer, Signal
+from PySide6.QtCore import QLocale, QPointF, QRectF, QStringListModel, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
+                               QGraphicsOpacityEffect, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
+from . import animations
 from . import circuit as C
 from . import composants as K
 from . import theme as themes
@@ -87,6 +89,13 @@ def icone_categorie(categorie: str, couleur: QColor, taille: int = 30) -> QPixma
 
 class _Liste(QComboBox):
     """Liste déroulante qui ne change pas de valeur à la molette (on fait défiler le panneau sans risque)."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+class _Tension(QDoubleSpinBox):
+    """Tension saisie au clavier ou aux flèches, jamais changée par la molette en faisant défiler le panneau."""
 
     def wheelEvent(self, e):
         e.ignore()
@@ -223,6 +232,21 @@ class CarteComposant(QFrame):
                            f"color:{t['texte']}; border:none; padding:0; }}"
                            f"#titreComposant:focus {{ border-bottom:1px solid {t['accent']}; }}")
 
+    def clignoter(self):
+        """Cadre aux couleurs de l'accent qui s'efface doucement : « c'est ce composant-là »."""
+        d = animations.duree(900)
+        cadre = QFrame(self)
+        cadre.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        cadre.setStyleSheet(f"border:2px solid {self.t['accent']}; border-radius:10px; background:transparent")
+        cadre.setGeometry(self.rect())
+        cadre.show()
+        if d <= 0:
+            QTimer.singleShot(600, cadre.deleteLater)
+            return
+        effet = QGraphicsOpacityEffect(cadre)
+        cadre.setGraphicsEffect(effet)
+        animations.Anim(cadre, d, effet.setOpacity, cadre.deleteLater, depart=1.0, arrivee=0.0).start()
+
     def _basculer_conseils(self, ouvert):
         self.conseils.setVisible(ouvert)
         self.b_conseils.setText("Conseils de branchement " + ("▾" if ouvert else "▸"))
@@ -298,6 +322,7 @@ class CarteComposant(QFrame):
 
 class DialogueSchema(QDialog):
     """Schéma du circuit en grand (fenêtre redimensionnable)."""
+    clic_composant = Signal(str)
 
     def __init__(self, montage, t, parent=None):
         super().__init__(parent)
@@ -306,6 +331,8 @@ class DialogueSchema(QDialog):
         self.montage, self.t = montage, t
         zone = QScrollArea(widgetResizable=True)
         self.schema = Schema()
+        self.schema.activer_survol()
+        self.schema.clic_composant.connect(self.clic_composant)
         self.schema.definir(montage, t)
         zone.setWidget(self.schema)
         self.c_blanc = QCheckBox("Fond clair (pour imprimer)")
@@ -464,7 +491,26 @@ class PanneauCircuit(QWidget):
         self.alertes.setObjectName("alertesCircuit")
         self.alertes.hide()
 
+        self.ligne_ext = QWidget()
+        he = QHBoxLayout(self.ligne_ext)
+        he.setContentsMargins(0, 0, 0, 0)
+        self.tension_ext = _Tension(minimum=0.0, maximum=C.TENSION_EXT[1], singleStep=0.5, decimals=1, suffix=" V")
+        self.tension_ext.setLocale(QLocale(QLocale.Language.French, QLocale.Country.France))  # « 12,0 V »
+        self.tension_ext.setSpecialValueText("à indiquer")
+        self.tension_ext.setToolTip("Tension de l'alimentation externe (+ et −) : chaque composant branché dessus "
+                                    "est contrôlé avec elle.\nExemples : 4 piles AA = 6 V, pile 9 V, bloc secteur "
+                                    "12 V. Lis l'étiquette de ton alimentation.")
+        self.tension_ext.valueChanged.connect(self._tension_changee)
+        aide_ext = QLabel("4 piles AA = 6 V · pile 9 V · bloc 12 V")
+        aide_ext.setObjectName("discret")
+        he.addWidget(QLabel("Alim externe :"))
+        he.addWidget(self.tension_ext)
+        he.addWidget(aide_ext, 1)
+        self.ligne_ext.hide()
+
         self.schema = Schema()
+        self.schema.activer_survol()
+        self.schema.clic_composant.connect(self.montrer_composant)
         self.b_grand = QPushButton("⤢ Grand format")
         self.b_grand.clicked.connect(self._grand_format)
         self.b_materiel = QPushButton("☰ Matériel")
@@ -496,6 +542,7 @@ class PanneauCircuit(QWidget):
         vc.addWidget(self.vide)
         vc.addWidget(self.chips)
         vc.addWidget(self.alertes)
+        vc.addWidget(self.ligne_ext)
         vc.addLayout(barre)
         vc.addWidget(self.schema)
         vc.addLayout(self.liste)
@@ -622,6 +669,21 @@ class PanneauCircuit(QWidget):
             self._enregistrer()
             self._reconstruire()
 
+    def _tension_changee(self, v):
+        if v < C.TENSION_EXT[0]:
+            self.circuit.pop("ext_tension", None)
+        else:
+            self.circuit["ext_tension"] = round(v, 1)
+        self._modifie()
+
+    def montrer_composant(self, uid):
+        """Clic sur un composant du schéma : sa fiche défile à l'écran et clignote."""
+        carte = next((c for c in self.cartes if c.comp["uid"] == uid), None)
+        if not carte:
+            return
+        self.zone.ensureWidgetVisible(carte, 0, 12)
+        carte.clignoter()
+
     def _modifie(self):
         self._enregistrer()
         QTimer.singleShot(0, lambda: self.rafraichir(force=True))
@@ -667,6 +729,10 @@ class PanneauCircuit(QWidget):
         self.b_grand.setVisible(not vide)
         self.b_materiel.setVisible(not vide)
         self.resume.setVisible(not vide)
+        self.ligne_ext.setVisible(not vide and C.utilise_externe(self.circuit, self.lecture, self.cc))
+        self.tension_ext.blockSignals(True)
+        self.tension_ext.setValue(self.circuit.get("ext_tension") or 0.0)
+        self.tension_ext.blockSignals(False)
         self.saisie.setEnabled(bool(self.dossier))
         if not self.dossier:
             self.vide.setText(f"<span style='color:{t['texte2']}'>Ouvre un projet pour construire son circuit.</span>")
@@ -714,6 +780,7 @@ class PanneauCircuit(QWidget):
         m = C.vers_montage(self.circuit, self.lecture, self.cc)
         if self.grand is None:
             self.grand = DialogueSchema(m, t, self)
+            self.grand.clic_composant.connect(self.montrer_composant)
         else:
             self.grand.maj(m, t)
         self.grand.show()

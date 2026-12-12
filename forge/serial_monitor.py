@@ -1,6 +1,8 @@
 """Moniteur série intégré, avec traceur de courbes."""
+import html
 import math
 import re
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -8,8 +10,8 @@ from pathlib import Path
 from PySide6.QtCore import QIODevice, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPainterPath, QPen, QTextCursor
 from PySide6.QtSerialPort import QSerialPort
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                               QPlainTextEdit, QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from . import theme as themes
 from .broches import _sans_commentaires
@@ -94,6 +96,51 @@ def tableau_csv(texte: str) -> str:
     entete = (["heure"] if avec_heure else []) + noms
     corps = [";".join(l if avec_heure else l[1:]) for l in lignes]
     return "\n".join([";".join(entete)] + corps) + "\n"
+
+
+# --------------------------------------------------------------------------
+# Redémarrages et plantages expliqués (messages envoyés par les ESP32 / ESP8266 au démarrage ou en plantant)
+# --------------------------------------------------------------------------
+_ALIM = ("Un moteur, un servo, un ruban de LED ou le Wi-Fi tirent plus que ce que l'alimentation fournit. "
+         "Alimente-les à part (masse commune), prends un câble USB plus court ou un bloc plus puissant, et ajoute un "
+         "condensateur (470 µF ou plus) près des moteurs.")
+_CHIEN = ("Une boucle bloque trop longtemps sans rendre la main (while sans delay ni yield, attente sans fin, "
+          "fonction d'interruption trop longue). Ajoute un delay(1) ou yield() dans les longues boucles.")
+_PLANTE = ("Le programme a lu ou écrit à une adresse interdite : pointeur non initialisé, tableau dépassé, "
+           "objet détruit, ou pile pleine (gros tableau local, récursion).")
+DIAGNOSTICS = [  # (motif, clé, niveau, titre, explication)
+    (re.compile(r"Brownout detector was triggered|BROWNOUT_RST"), "alim", "grave",
+     "Baisse de tension (brownout) : la carte a redémarré faute d'alimentation suffisante.", _ALIM),
+    (re.compile(r"Stack canary watchpoint|stack overflow|Stack smashing", re.I), "pile", "attention",
+     "Pile pleine : la carte a planté.", "Une fonction utilise trop de mémoire locale (gros tableau déclaré "
+     "dans une fonction, récursion sans fin). Déclare les gros tableaux en global ou en static."),
+    (re.compile(r"Guru Meditation Error:?\s*(.*)"), "plantage", "attention",
+     "Plantage (Guru Meditation) : la carte a redémarré.", _PLANTE),
+    (re.compile(r"Task watchdog got triggered|task_wdt|Interrupt wdt timeout|Soft WDT reset|"
+                r"rst cause:4|TG\dWDT_|INT_WDT|TASK_WDT"), "chien", "attention",
+     "Chien de garde (watchdog) : la carte s'est relancée car le programme ne répondait plus.", _CHIEN),
+    (re.compile(r"^\s*Exception \((\d+)\):"), "plantage", "attention",
+     "Plantage (exception ESP8266) : la carte a redémarré.", _PLANTE),
+]
+_DEMARRAGE = re.compile(r"^\s*(?:rst:0x[0-9a-fA-F]+ \(|ets [A-Z][a-z]{2} .*rst cause:)")  # ligne de démarrage
+
+
+def diagnostic(ligne: str):
+    """(clé, niveau, titre, explication) si la ligne annonce un redémarrage anormal, sinon None."""
+    for motif, cle, niveau, titre, expl in DIAGNOSTICS:
+        m = motif.search(ligne)
+        if m:
+            detail = m.group(1).strip() if m.groups() and m.group(1) else ""
+            if cle == "plantage" and detail:  # type d'erreur : « LoadProhibited », numéro d'exception…
+                genre = re.search(r"\((\w+)\)", detail)
+                detail = genre.group(1) if genre else detail.split()[0][:30]
+                titre = titre.replace(")", f", {'n° ' if detail.isdigit() else ''}{detail})", 1)
+            return cle, niveau, titre, expl
+    return None
+
+
+def est_demarrage(ligne: str) -> bool:
+    return bool(_DEMARRAGE.match(ligne))
 
 
 class Traceur(QWidget):
@@ -232,6 +279,19 @@ class MoniteurSerie(QWidget):
         self.btn_traceur.setToolTip("Courbes des nombres envoyés par Serial.println\n"
                                     "Une ligne = un instant : « 512 », « 12,34 » ou « temp:21.5 hum:40 »")
 
+        self.bandeau = QFrame()
+        self.bandeau.setObjectName("bandeauMoniteur")
+        hb = QHBoxLayout(self.bandeau)
+        hb.setContentsMargins(10, 6, 6, 6)
+        self.lbl_bandeau = QLabel(wordWrap=True, textFormat=Qt.TextFormat.RichText)
+        hb.addWidget(self.lbl_bandeau, 1)
+        b_x = QToolButton(text="✕", toolTip="Masquer ce message")
+        b_x.clicked.connect(self.bandeau.hide)
+        hb.addWidget(b_x, 0, Qt.AlignmentFlag.AlignTop)
+        self.bandeau.hide()
+        self._demarrages: deque = deque(maxlen=6)  # heures des derniers démarrages vus (redémarrage en boucle)
+        self._diag = None  # dernier diagnostic affiché : (clé, nombre)
+
         self.zone = QPlainTextEdit(readOnly=True)
         self.zone.setMaximumBlockCount(5000)  # limite la mémoire
         self.zone.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
@@ -243,7 +303,7 @@ class MoniteurSerie(QWidget):
         self.pile.addWidget(self.traceur)
         self.btn_traceur.toggled.connect(lambda on: self.pile.setCurrentWidget(self.traceur if on else self.zone))
         btn_eff.clicked.connect(lambda: (self.zone.clear(), self.traceur.effacer(),
-                                         setattr(self, "_nouvelle_ligne", True)))
+                                         setattr(self, "_nouvelle_ligne", True), self._oublier_diagnostic()))
 
         self.saisie = QLineEdit(placeholderText="Message à envoyer…")
         self.saisie.returnPressed.connect(self._envoyer)
@@ -267,6 +327,7 @@ class MoniteurSerie(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.addLayout(haut)
+        lay.addWidget(self.bandeau)
         lay.addWidget(self.pile, 1)
         lay.addLayout(bas)
 
@@ -321,6 +382,7 @@ class MoniteurSerie(QWidget):
         self.serie.setBaudRate(int(self.vitesse.currentText()))
         if self.serie.open(QIODevice.OpenModeFlag.ReadWrite):
             self.btn.setText("Déconnecter")
+            self._oublier_diagnostic()
             self._info(f"Connecté à {self.port_nom} ({self.vitesse.currentText()} bauds).")
             if self.lbl_ecart.isVisible():
                 self._info(f"⚠ Ton code utilise Serial.begin({self.vitesse_code}) : choisis {self.vitesse_code} "
@@ -333,6 +395,47 @@ class MoniteurSerie(QWidget):
     def definir_theme(self, t: dict):
         self.traceur.t = t
         self.traceur.update()
+        self._t = t
+        if self._diag:
+            self._montrer_diagnostic(*self._diag_affiche)
+
+    # ------------------------------------------------------------------ redémarrages expliqués
+    def _oublier_diagnostic(self):
+        self._demarrages.clear()
+        self._diag = None
+        self.bandeau.hide()
+
+    def _diagnostiquer(self, ligne: str):
+        d = diagnostic(ligne)
+        boucle = False
+        if est_demarrage(ligne):
+            maintenant = time.monotonic()
+            self._demarrages.append(maintenant)
+            boucle = sum(1 for x in self._demarrages if maintenant - x < 30) >= 3
+        if not d and not boucle:
+            return
+        if not d:  # redémarrages répétés sans cause annoncée
+            d = ("boucle", "grave", "La carte redémarre en boucle.",
+                 "Souvent une alimentation qui s'effondre quand un composant démarre (moteur, servo, Wi-Fi). "
+                 + _ALIM)
+        cle = d[0]
+        n = self._diag[1] + 1 if self._diag and self._diag[0] == cle else 1
+        self._diag = (cle, n)
+        self._montrer_diagnostic(*d[1:], n, boucle)
+
+    def _montrer_diagnostic(self, niveau, titre, expl, n=1, boucle=False):
+        self._diag_affiche = (niveau, titre, expl, n, boucle)
+        t = getattr(self, "_t", None) or themes.get(themes.DEFAUT)
+        coul = t["erreur"] if niveau == "grave" else "#f59e0b"
+        q = QColor(coul)
+        fois = f" <span style='color:{t['texte3']}'>(×{n})</span>" if n > 1 else ""
+        en_boucle = (f"<br><b style='color:{t['erreur']}'>⚠ Elle redémarre en boucle : débranche les moteurs et "
+                     "les modules gourmands avant de chercher plus loin.</b>") if boucle and niveau != "grave" else ""
+        self.lbl_bandeau.setText(f"<b style='color:{coul}'>⚠ {html.escape(titre, quote=False)}</b>{fois}<br>"
+                                 f"<span style='color:{t['texte2']}'>{html.escape(expl, quote=False)}</span>{en_boucle}")
+        self.bandeau.setStyleSheet(f"#bandeauMoniteur {{ background:rgba({q.red()},{q.green()},{q.blue()},30); "
+                                   f"border:1px solid {coul}; border-left:4px solid {coul}; border-radius:6px; }}")
+        self.bandeau.show()
 
     def _lire(self):
         txt = bytes(self.serie.readAll()).decode("utf-8", "replace").replace("\r\n", "\n")
@@ -382,6 +485,7 @@ class MoniteurSerie(QWidget):
         lignes = (self._reste + txt.replace("\r", "\n")).split("\n")
         self._reste = lignes.pop()[-500:]  # ligne incomplète gardée pour le prochain envoi
         for ligne in lignes:
+            self._diagnostiquer(ligne)
             vals = valeurs_ligne(ligne)
             if vals:
                 self.traceur.ajouter(vals)

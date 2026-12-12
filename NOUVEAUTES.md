@@ -1,3 +1,26 @@
+## Nouveautés de la 1.17.0
+
+- **Tension de l'alimentation externe** : dès qu'un composant est branché sur l'alimentation externe, le panneau
+  Circuit affiche un champ « Alim externe » où tu indiques sa tension (4 piles AA = 6 V, pile 9 V, bloc 12 V…).
+  Chaque composant branché dessus est alors contrôlé : un servo sur 12 V est signalé en rouge (il serait détruit),
+  un pont en H sous sa tension minimale en orange. Tant que la tension n'est pas indiquée, une remarque te le
+  rappelle. La tension apparaît aussi dans la liste du matériel, pour l'assistant et dans l'app iPhone.
+- **Courant par groupe de broches** (Uno, Nano, Pro Mini, Mega, Mega ADK) : en plus de la limite par broche et du
+  total de la puce, le Circuit additionne le courant de chaque groupe de broches de la puce, qui a sa propre
+  limite dans la fiche technique :
+  - ATmega328P (Uno, Nano, Pro Mini) : 150 mA pour D0–D4 et A0–A5, 150 mA pour D5–D13 ;
+  - ATmega2560 (Mega) : 200 mA ou 100 mA selon le groupe (ports E et G5 : D0–D5 ; ports F et K : A0–A15…).
+  Rouge au-delà de la limite, orange à partir de 75 %.
+- **Le moniteur série explique les redémarrages** des ESP32 et ESP8266 dans un bandeau au-dessus du texte :
+  - baisse de tension (« Brownout detector was triggered ») : l'alimentation ne suit pas, et que faire ;
+  - plantage (« Guru Meditation », « Exception (28) ») avec le type d'erreur, pile pleine ;
+  - chien de garde (« Task watchdog », « Soft WDT reset », « rst cause:4 ») : une boucle bloque la carte ;
+  - redémarrage en boucle (3 démarrages en moins de 30 secondes), souvent une alimentation qui s'effondre.
+  Le compteur (×2, ×3…) montre si le problème se répète ; « Effacer » ou une nouvelle connexion le remet à zéro.
+- **Schéma du circuit interactif** : au survol d'un composant, ses fils s'illuminent d'un halo et le reste du
+  schéma s'estompe en fondu. Un clic fait défiler le panneau jusqu'à sa fiche, qui s'entoure un instant d'un cadre
+  aux couleurs du thème. Ça marche aussi dans le grand format.
+
 ## Nouveautés de la 1.16.0
 
 - **Courant tiré des broches** : le Circuit additionne le courant des composants branchés directement sur une
