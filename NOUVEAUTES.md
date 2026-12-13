@@ -1,3 +1,25 @@
+## Nouveautés de la 1.18.0
+
+- **Alimentation de la carte contrôlée** : dans le panneau Circuit, la ligne « Carte alimentée par » indique d'où
+  vient le courant de la carte : port USB, jack ou Vin (RAW sur Pro Mini, VIN sur les ESP), broche 5V, ou l'alim
+  externe du circuit branchée sur Vin. Avec la tension, le Circuit vérifie :
+  - Uno, Mega, Nano, Leonardo, Micro : 7 à 12 V conseillés sur le jack ou Vin, rouge au-delà de 20 V ;
+  - cartes ESP : 5 V sur VIN, rouge au-delà de 6 V ; broche 5V d'une carte Arduino : rouge au-delà de 5,5 V
+    (elle ne passe par aucun régulateur) ;
+  - le régulateur qui chauffe trop (par exemple deux servos alimentés par le 5V d'un Uno branché sur 12 V) ;
+  - un rappel de ne pas brancher l'USB en même temps qu'une alimentation sur la broche 5V ou VIN.
+  La plage conseillée s'affiche à côté du champ, et l'alimentation apparaît dans la liste du matériel.
+- **Diode de roue libre vérifiée** : les transistors (TIP120, MOSFET IRLZ44N, module MOSFET) ont une liste
+  « Charge ». Si c'est une bobine (moteur, pompe, relais, électrovanne), choisie à la main ou devinée d'après les
+  noms du code (POMPE, MOTEUR…), le Circuit rappelle en orange la diode 1N4007 jusqu'à ce que « Diode posée » soit
+  cochée, et la diode est ajoutée à la liste du matériel.
+- **8 nouveaux composants dans le catalogue** : écrans couleur TFT ST7735 et ILI9341, radio LoRa SX1278 / RFM95,
+  module Wi-Fi ESP-01, capteur de distance laser VL53L0X, capteur de luminosité BH1750, capteur de pluie et module
+  MOSFET. Leurs signaux 3,3 V sont contrôlés sur les cartes 5 V, et le courant tiré du 3,3 V par le LoRa ou
+  l'ESP-01 est signalé.
+- **Miniature du circuit sur l'Accueil** : chaque projet affiche un aperçu de son schéma aux couleurs du thème, qui
+  s'éclaire au survol. Les projets sans circuit ont un emplacement en pointillés.
+
 ## Nouveautés de la 1.17.0
 
 - **Tension de l'alimentation externe** : dès qu'un composant est branché sur l'alimentation externe, le panneau

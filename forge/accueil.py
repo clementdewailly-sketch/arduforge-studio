@@ -2,7 +2,7 @@
 import datetime
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
                                QStackedWidget, QStyle, QStyledItemDelegate, QTabBar, QVBoxLayout, QWidget)
 
@@ -13,8 +13,10 @@ from .broches import nom_carte
 from .explorer import dessiner_badge
 from . import animations
 
-R_CHEMIN, R_TITRE, R_SOUS, R_META, R_BADGES, R_PUCE, R_CIRCUIT = (Qt.ItemDataRole.UserRole + i for i in range(7))
+R_CHEMIN, R_TITRE, R_SOUS, R_META, R_BADGES, R_PUCE, R_CIRCUIT, R_APERCU = (Qt.ItemDataRole.UserRole + i
+                                                                         for i in range(8))
 ORANGE = "#f59e0b"
+APERCU = (112, 62)  # taille de la miniature du circuit sur une carte de projet
 
 
 def _quand(ts: float) -> str:
@@ -49,6 +51,33 @@ class DelegueCarte(QStyledItemDelegate):
         p.drawRoundedRect(r, 12, 12)
         x, largeur = r.left() + 18, r.width() - 36
         base = QFont(opt.font)
+        apercu = index.data(R_APERCU)
+        if apercu is not None:  # projet : miniature du circuit (ou emplacement vide) à gauche
+            zone = QRectF(r.left() + 10, r.center().y() - APERCU[1] / 2, *APERCU)
+            chemin = QPainterPath()
+            chemin.addRoundedRect(zone, 8, 8)
+            pm = self.a.apercu(apercu, p.device().devicePixelRatioF()) if apercu else None
+            if pm:
+                p.save()
+                p.setClipPath(chemin)
+                p.setOpacity(1.0 if selec else 0.72 + 0.28 * survol)
+                p.drawPixmap(zone.topLeft(), pm)
+                p.restore()
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QColor(t["accent"] if selec or survol > 0.5 else t["bordure"]))
+                p.drawPath(chemin)
+            else:
+                stylo = QPen(QColor(t["bordure"]), 1, Qt.PenStyle.DashLine)
+                p.setPen(stylo)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPath(chemin)
+                f = QFont(base)
+                f.setPixelSize(10)
+                p.setFont(f)
+                p.setPen(QColor(t["texte3"]))
+                p.drawText(zone, Qt.AlignmentFlag.AlignCenter, "◫\npas de circuit")
+            x = zone.right() + 16
+            largeur = r.right() - 18 - x
 
         def ecrire(y, h, texte, couleur, taille=None, gras=False, align=Qt.AlignmentFlag.AlignLeft, xx=None, w=None):
             f = QFont(base)
@@ -169,7 +198,8 @@ class Accueil(QWidget):
         self.theme = themes.get(themes.DEFAUT)
         self.projet_courant = None
         self.objets: dict[str, object] = {}
-        self._circuits: dict[str, tuple] = {}  # chemin -> (signature des fichiers, pastille)
+        self._circuits: dict[str, tuple] = {}  # chemin -> (signature des fichiers, pastille, montage)
+        self._apercus: dict[str, tuple] = {}   # chemin -> (clé de rendu, QPixmap)
 
         # --- en-tête -------------------------------------------------------
         logo = QLabel()
@@ -257,10 +287,42 @@ class Accueil(QWidget):
             cle = str(p.chemin)
             if self._circuits.get(cle, (None,))[0] != signature:
                 a = C.analyser_projet(p)
-                self._circuits[cle] = (signature, (a["nb"], a["niveau"]) if a else None)
+                montage = C.vers_montage(a["circuit"], a["lecture"], a["cc"], compact=True) if a else None
+                self._circuits[cle] = (signature, (a["nb"], a["niveau"]) if a else None, montage)
             return self._circuits[cle][1]
         except Exception:  # la pastille ne doit jamais empêcher l'Accueil de s'afficher
             return None
+
+    def apercu(self, cle: str, ratio: float = 1.0):
+        """Miniature du schéma du circuit d'un projet, aux couleurs du thème (rendue une fois, puis gardée)."""
+        entree = self._circuits.get(cle)
+        if not entree or not entree[2]:
+            return None
+        rendu = (entree[0], self.theme.get("surface"), self.theme.get("accent"), self.theme.get("texte"), ratio)
+        deja = self._apercus.get(cle)
+        if deja and deja[0] == rendu:
+            return deja[1]
+        try:
+            from .montage import Schema
+            s = Schema()
+            s.definir(entree[2], self.theme)
+            larg, haut = int(s._calcul["largeur"]), int(s._calcul["hauteur"])
+            s.setFixedSize(larg, haut)
+            img = QImage(larg, haut, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(QColor(self.theme["surface"]))
+            s.render(img)
+            s.deleteLater()
+            w, h = round(APERCU[0] * ratio), round(APERCU[1] * ratio)
+            # on garde le haut du schéma (la carte et les premiers composants), centré en largeur
+            img = img.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                             Qt.TransformationMode.SmoothTransformation)
+            img = img.copy((img.width() - w) // 2, 0, w, h)
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(ratio)
+        except Exception:  # la miniature ne doit jamais empêcher l'Accueil de s'afficher
+            pm = None
+        self._apercus[cle] = (rendu, pm)
+        return pm
 
     def definir(self, projets, projet_courant, modules, noms_cartes=None):
         self.projet_courant = projet_courant
@@ -284,8 +346,10 @@ class Accueil(QWidget):
             if projet_courant and p.chemin == projet_courant.chemin:
                 meta = "● ouvert  ·  " + meta
             fqbn = p.meta.get("fqbn", "")
+            circuit = self._circuit(p)
             self._ajouter(lp, p, p.nom, p.meta.get("description", ""), meta,
-                          puce=nom_carte(fqbn, noms_cartes) if fqbn else "carte ?", circuit=self._circuit(p))
+                          puce=nom_carte(fqbn, noms_cartes) if fqbn else "carte ?", circuit=circuit,
+                          apercu=str(p.chemin) if circuit else "")
         self.projets.vide.setText("Aucun projet pour l'instant : clique sur « ＋ Nouveau projet ».")
 
         lm = self.modules.liste
@@ -306,12 +370,12 @@ class Accueil(QWidget):
         self.b_ajouter.setText(f"Ajouter à {projet_courant.nom}" if projet_courant else "Ajouter au projet")
         self._maj_boutons()
 
-    def _ajouter(self, liste, objet, titre, sous, meta, badges=None, puce="", circuit=None):
+    def _ajouter(self, liste, objet, titre, sous, meta, badges=None, puce="", circuit=None, apercu=None):
         it = QListWidgetItem(liste)
         cle = str(objet.chemin)
         self.objets[cle] = objet
         for role, val in ((R_CHEMIN, cle), (R_TITRE, titre), (R_SOUS, sous), (R_META, meta),
-                          (R_BADGES, badges or []), (R_PUCE, puce), (R_CIRCUIT, circuit)):
+                          (R_BADGES, badges or []), (R_PUCE, puce), (R_CIRCUIT, circuit), (R_APERCU, apercu)):
             it.setData(role, val)
 
     def _maj_boutons(self):

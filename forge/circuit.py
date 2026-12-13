@@ -51,6 +51,22 @@ GROUPES_BROCHES = {"Uno": _GROUPES_328P, "Nano": _GROUPES_328P, "Pro Mini": _GRO
                    "Mega": _GROUPES_2560, "Mega ADK": _GROUPES_2560}
 TENSION_EXT = (1.0, 60.0)  # tensions acceptées pour l'alimentation externe (V)
 
+# Alimentation de la carte elle-même. Tensions : (conseillé min, conseillé max, maximum) en V.
+# Cartes Arduino : « Input voltage recommended 7-12 V, limits 6-20 V » ; Pro Mini : RAW 5–12 V (3,35–12 V en
+# 3,3 V) ; cartes de développement ESP : 5 V sur VIN (le régulateur 3,3 V et la puce USB sont sur cette ligne).
+ALIM_CARTE = {"usb": "Port USB", "vin": "Jack ou Vin", "5v": "Broche 5V (5 V déjà régulés)",
+              "ext": "Alim externe du circuit, sur Vin"}
+_VIN_AVR = (7.0, 12.0, 20.0)
+_VIN_ESP = (4.75, 5.25, 6.0)
+VIN_CARTES = {"Uno": _VIN_AVR, "Mega": _VIN_AVR, "Mega ADK": _VIN_AVR, "Leonardo": _VIN_AVR, "Nano": _VIN_AVR,
+              "Micro": _VIN_AVR, "Pro Mini": (5.0, 12.0, 12.0), "ESP32": _VIN_ESP, "ESP32-S2": _VIN_ESP,
+              "ESP32-S3": _VIN_ESP, "ESP32-C3": _VIN_ESP, "ESP32-C6": _VIN_ESP, "ESP8266": _VIN_ESP}
+_NOM_VIN = {"Uno": "jack ou Vin", "Mega": "jack ou Vin", "Mega ADK": "jack ou Vin", "Leonardo": "jack ou Vin",
+            "Pro Mini": "RAW"}
+# Charges à bobine (moteur, pompe, relais…) : une diode de roue libre protège le transistor qui les commande.
+_BOBINE = ["MOTEUR", "MOTOR", "POMPE", "PUMP", "RELAIS", "RELAY", "VANNE", "VALVE", "SOLENO", "ELECTRO", "VENTIL",
+           "FAN", "BOBINE", "COIL"]
+
 
 # ==========================================================================
 # La carte vue par le circuit
@@ -121,11 +137,20 @@ def charger(dossier) -> dict:
         x["liaisons"] = {str(k): v for k, v in (x.get("liaisons") or {}).items()
                          if v is None or isinstance(v, int) or v in (*RAILS, *MASSES, "")}
         x["nom"] = str(x.get("nom") or fiche_de(x)["court"])[:60]
+        if x.get("charge") not in ("bobine", "autre"):
+            x.pop("charge", None)
+        x["diode"] = x.get("diode") is True
         comps.append(x)
     res = {"version": 1, "composants": comps}
     t = d.get("ext_tension") if isinstance(d, dict) else None
     if isinstance(t, (int, float)) and not isinstance(t, bool) and TENSION_EXT[0] <= t <= TENSION_EXT[1]:
         res["ext_tension"] = float(t)
+    a = d.get("carte_alim") if isinstance(d, dict) else None
+    if isinstance(a, dict) and a.get("mode") in ALIM_CARTE and a["mode"] != "usb":
+        res["carte_alim"] = {"mode": a["mode"]}
+        t = a.get("tension")
+        if isinstance(t, (int, float)) and not isinstance(t, bool) and TENSION_EXT[0] <= t <= TENSION_EXT[1]:
+            res["carte_alim"]["tension"] = float(t)
     return res
 
 
@@ -310,9 +335,52 @@ def liaisons(comp: dict, lecture: Lecture, cc: dict) -> dict:
 
 
 def utilise_externe(circuit: dict, lecture: Lecture, cc: dict) -> bool:
-    """Un composant au moins est relié à l'alimentation externe."""
-    return any(v in ("EXT+", "EXT-") for comp in circuit["composants"]
-               for v in liaisons(comp, lecture, cc).values())
+    """Un composant au moins (ou la carte elle-même) est relié à l'alimentation externe."""
+    return mode_alim(circuit) == "ext" or any(v in ("EXT+", "EXT-") for comp in circuit["composants"]
+                                              for v in liaisons(comp, lecture, cc).values())
+
+
+def mode_alim(circuit: dict) -> str:
+    """Par où la carte est alimentée : "usb", "vin", "5v" ou "ext"."""
+    return (circuit.get("carte_alim") or {}).get("mode", "usb")
+
+
+def tension_carte(circuit: dict):
+    return circuit.get("ext_tension") if mode_alim(circuit) == "ext" else (circuit.get("carte_alim") or {}).get("tension")
+
+
+def broche_alim(mode: str, cc: dict) -> str:
+    """Nom, sur la carte, de la broche par laquelle elle est alimentée."""
+    if mode == "5v":
+        return "VCC" if cc["nom"] == "Pro Mini" else "5V"
+    if cc["c"] and cc["c"].get("gpio"):
+        return "VIN (5V)"
+    return _NOM_VIN.get(cc["nom"], "Vin")
+
+
+def limites_alim(mode: str, cc: dict):
+    """(conseillé min, conseillé max, maximum) pour ce mode d'alimentation, ou None si la carte est inconnue."""
+    if mode == "5v":
+        return (3.0, 3.6, 3.6) if cc["logique"] == 3.3 else (4.5, 5.5, 5.5)
+    if cc["nom"] == "Pro Mini" and cc["logique"] == 3.3:
+        return (3.35, 12.0, 12.0)
+    return VIN_CARTES.get(cc["nom"])
+
+
+def charge_de(comp: dict, lecture: Lecture, cc: dict):
+    """Charge commandée par un transistor : "bobine", "autre", ou None si rien ne permet de le savoir.
+    Choisie dans la fiche, sinon devinée d'après le nom du composant et les constantes du code (POMPE, MOTEUR…)."""
+    if comp.get("charge") in ("bobine", "autre"):
+        return comp["charge"]
+    if _correspond(comp["nom"], _BOBINE):
+        return "bobine"
+    pins = {v for v in liaisons(comp, lecture, cc).values() if isinstance(v, int)}
+    if pins and lecture.tout:
+        valeurs = broches.constantes(lecture.tout)
+        for nom_c in valeurs:
+            if _correspond(nom_c, _BOBINE) and broches.resoudre(nom_c, valeurs, cc["c"]) in pins:
+                return "bobine"
+    return None
 
 
 def valeur_serie(v: str, cc) -> str:
@@ -442,6 +510,17 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
                                                  "téléversement et le moniteur série peuvent échouer.", uid))
         for a in f.get("i2c", [])[:1]:  # adresse par défaut
             adresses.setdefault(a, []).append(nom)
+        if f.get("commande_charge"):
+            charge = charge_de(comp, lecture, cc)
+            if charge == "bobine" and not comp.get("diode"):
+                res.append(Remarque("attention", f"{nom} commande une bobine (moteur, pompe, relais, électrovanne) : "
+                                                 "pose une diode 1N4007 en parallèle sur la charge, bande vers le +. "
+                                                 "Sans elle, la surtension à chaque coupure peut détruire le "
+                                                 "transistor et la carte. Coche « Diode posée » une fois en place.",
+                                    uid))
+            elif charge is None:
+                res.append(Remarque("info", f"{nom} : précise la charge commandée (liste « Charge ») pour que la "
+                                            "diode de roue libre soit contrôlée.", uid))
     for n, qui in occupation.items():
         if len(qui) > 1:
             noms = ", ".join(f"{q[0]} ({q[1]})" for q in qui)
@@ -452,7 +531,9 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
         if len(qui) > 1:
             res.append(Remarque("attention", f"Adresse I2C 0x{a:02X} partagée par {' et '.join(qui)} : change "
                                              "l'adresse de l'un des deux (cavalier ou soudure sur le module)."))
-    if conso["5V"] > BUDGET_5V:
+    mode = mode_alim(circuit)
+    externe |= mode == "ext"
+    if mode == "usb" and conso["5V"] > BUDGET_5V:
         res.append(Remarque("attention", f"Le 5V de la carte alimente environ {conso['5V']} mA de composants : "
                                          f"au-delà de {BUDGET_5V} mA sur USB, prends une alimentation séparée "
                                          "(masse commune)."))
@@ -461,6 +542,7 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
         res.append(Remarque("grave", f"La broche 3,3 V de la {cc['nom']} fournit environ {m3} mA ; les composants "
                                      f"en demandent {conso['3V3']} mA. Utilise un régulateur 3,3 V séparé."))
     res += _courant_broches(cc, par_broche)
+    res += _alim_carte(circuit, cc, conso["5V"])
     if externe and not circuit.get("ext_tension"):
         res.append(Remarque("attention", "Alimentation externe : indique sa tension (champ « Alim externe » du "
                                          "panneau Circuit) pour que les composants branchés dessus soient "
@@ -525,6 +607,50 @@ def _courant_broches(cc: dict, par_broche: dict) -> list[Remarque]:
             res.append(Remarque("attention", f"Les broches {libs} (ports {ports}) fournissent ensemble environ "
                                              f"{s_g:.0f} mA, proche de la limite de {maxi_g} mA de ce groupe de la "
                                              "puce.", uid))
+    return res
+
+
+def _alim_carte(circuit: dict, cc: dict, conso_5v: int) -> list[Remarque]:
+    """Tension reçue par la carte elle-même (jack, Vin, RAW ou broche 5V)."""
+    mode = mode_alim(circuit)
+    lim = limites_alim(mode, cc)
+    if mode == "usb" or not cc["c"] or not lim:
+        return []
+    broche, nom = broche_alim(mode, cc), cc["nom"]
+    v = tension_carte(circuit)
+    if not v:
+        if mode == "ext":  # la remarque sur la tension de l'alim externe suffit
+            return []
+        return [Remarque("attention", f"Alimentation de la carte : indique la tension branchée sur {broche} pour "
+                                      "qu'elle soit contrôlée.")]
+    res = []
+    if v > lim[2] + 0.05:
+        if mode == "5v":
+            res.append(Remarque("grave", f"La carte {nom} reçoit {_v(v)} sur sa broche {broche}, qui ne passe par "
+                                         f"aucun régulateur : au-delà de {_v(lim[2])}, la puce et tout ce qui est "
+                                         f"relié au {broche} peuvent être détruits. Branche plutôt l'alimentation "
+                                         "sur Vin (ou le jack), ou utilise une alimentation 5 V régulée."))
+        else:
+            res.append(Remarque("grave", f"La carte {nom} reçoit {_v(v)} sur {broche}, mais elle en supporte "
+                                         f"{_v(lim[2])} au plus : son régulateur (et la carte) risquent d'être "
+                                         f"détruits. Reste entre {_v(lim[0])} et {_v(lim[1])}."))
+    elif v > lim[1] + 0.05:
+        res.append(Remarque("attention", f"La carte {nom} reçoit {_v(v)} sur {broche}, au-dessus des {_v(lim[1])} "
+                                         "conseillés : son régulateur va chauffer et peut se couper."))
+    elif v < lim[0] - 0.05:
+        res.append(Remarque("attention", f"La carte {nom} reçoit {_v(v)} sur {broche} : il lui faut au moins "
+                                         f"{_v(lim[0])} pour que son alimentation reste stable (sinon elle redémarre "
+                                         "ou se comporte bizarrement)."))
+    elif mode in ("vin", "ext") and cc["logique"] == 5.0 and conso_5v and v > 5:
+        p = (v - 5) * conso_5v / 1000
+        if p > 1.0:
+            res.append(Remarque("attention", f"Le régulateur de la carte {nom} dissipe environ {p:.1f} W ".replace(".", ",")
+                                             + f"({conso_5v} mA tirés du 5V sous {_v(v)}) : il va brûler au toucher, "
+                                             "voire se couper. Baisse la tension (7 à 9 V) ou alimente les "
+                                             "composants gourmands à part."))
+    if mode == "5v" or (cc["c"].get("gpio") and mode in ("vin", "ext")):
+        res.append(Remarque("info", f"Carte alimentée par sa broche {broche} : débranche cette alimentation avant "
+                                    "de brancher le câble USB, sinon elle se retrouve reliée au port USB du PC."))
     return res
 
 
@@ -617,6 +743,10 @@ def texte(circuit: dict, lecture: Lecture, cc: dict) -> str:
         lignes.append(f"- {comp['nom']} ({f['nom']}) : " + ", ".join(parts))
     if circuit.get("ext_tension") and utilise_externe(circuit, lecture, cc):
         lignes.append(f"Alimentation externe : {_v(circuit['ext_tension'])}")
+    if mode_alim(circuit) != "usb":
+        v = tension_carte(circuit)
+        lignes.append(f"Carte alimentée par {broche_alim(mode_alim(circuit), cc)}"
+                      + (f" ({_v(v)})" if v else " (tension non indiquée)"))
     return "\n".join(lignes)
 
 
@@ -630,6 +760,7 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
     comps: dict[str, list] = {}       # nom de la fiche -> [quantité, détail]
     resistances: dict[str, list] = {}  # valeur -> [quantité, usages]
     fils, externe = 0, None
+    diodes = []
     for comp in circuit["composants"]:
         f = fiche_de(comp)
         li = liaisons(comp, lecture, cc)
@@ -647,6 +778,8 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
                 r = resistances.setdefault(valeur_serie(b["serie"], cc), [0, []])
                 r[0] += 1
                 r[1].append(f"{comp['nom']} ({b['nom']}, en série)")
+        if f.get("commande_charge") and charge_de(comp, lecture, cc) == "bobine":
+            diodes.append(comp["nom"])
         for genre, nom_b, val in f.get("tirages", []):
             if li.get(nom_b) is not None:
                 r = resistances.setdefault(val, [0, []])
@@ -656,13 +789,25 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
     res = [(1, f"Carte {cc['nom']}" if cc["nom"] else "Carte", "avec son câble USB")]
     res += [(q, nom, d) for nom, (q, d) in comps.items()]
     res += [(q, f"Résistance {v}", ", ".join(u)) for v, (q, u) in sorted(resistances.items(), key=lambda x: _ohms(x[0]))]
+    if diodes:
+        res.append((len(diodes), "Diode 1N4007", "roue libre, en parallèle sur la charge (bande vers le +) : "
+                                                 + ", ".join(diodes)))
+    mode = mode_alim(circuit)
+    if mode == "ext":
+        externe = externe or True
     if externe:
         txt = f"{_v(externe[0])} à {_v(externe[1])}" if isinstance(externe, (list, tuple)) else "selon les composants"
         if circuit.get("ext_tension"):
             txt = f"{_v(circuit['ext_tension'])} (composants : {txt})" if isinstance(externe, (list, tuple)) \
                 else _v(circuit["ext_tension"])
-        res.append((1, "Alimentation externe", f"{txt} ; sa masse (−) reliée au GND de la carte"))
+        res.append((1, "Alimentation externe", f"{txt} ; sa masse (−) reliée au GND de la carte"
+                                               + (f" ; alimente aussi la carte par {broche_alim(mode, cc)}"
+                                                  if mode == "ext" else "")))
         fils += 1
+    elif mode in ("vin", "5v"):
+        v = tension_carte(circuit)
+        res.append((1, "Alimentation de la carte", (f"{_v(v)}" if v else "tension à choisir")
+                    + f", branchée sur {broche_alim(mode, cc)}" + (" (5 V régulés)" if mode == "5v" else "")))
     res.append((1, "Plaque d'essai (breadboard)", "830 points suffisent pour la plupart des montages"))
     res.append((fils, "Fils de connexion", "mâle-mâle pour la plaque, mâle-femelle pour les modules à broches ; "
                                            "prévois-en quelques-uns de plus"))

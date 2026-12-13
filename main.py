@@ -58,6 +58,22 @@ def auto_test(app):
     dlg.schema.resize(int(dlg.schema._calcul["largeur"]), int(dlg.schema._calcul["hauteur"]))
     if r is None or dlg.schema.composant_en(r.center()) != "c1":
         sys.exit(12)
+    circ5 = {"version": 1, "composants": [], "carte_alim": {"mode": "vin", "tension": 24.0}}  # Uno à 24 V sur Vin
+    circuit.ajouter(circ5, composants.PAR_ID["led"])
+    lec5 = circuit.lire_code({"a.ino": "#define LED 6"}, circ5, cc3)
+    if not any(r.niveau == "grave" and "24 V" in r.texte for r in circuit.verifier(circ5, lec5, cc3)):
+        sys.exit(13)
+    circ6 = {"version": 1, "composants": []}  # TIP120 qui commande une pompe : diode de roue libre attendue
+    circuit.ajouter(circ6, composants.PAR_ID["tip120"])
+    lec6 = circuit.lire_code({"a.ino": "#define POMPE 5"}, circ6, cc3)
+    if not any("1N4007" in r.texte for r in circuit.verifier(circ6, lec6, cc3)) or \
+            not any(a == "Diode 1N4007" for _, a, _ in circuit.materiel(circ6, lec6, cc3)):
+        sys.exit(14)
+    from forge.accueil import Accueil  # miniature du circuit sur l'Accueil
+    acc = Accueil(app.windowIcon())
+    acc._circuits["x"] = (None, (1, "ok"), circuit.vers_montage(circ, lec, cc, compact=True))
+    if acc.apercu("x", 2.0) is None or acc.apercu("x", 2.0).isNull():
+        sys.exit(15)
     # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
     srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
     cli = session.ClientSession(app)

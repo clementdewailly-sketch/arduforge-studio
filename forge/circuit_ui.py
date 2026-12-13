@@ -197,6 +197,25 @@ class CarteComposant(QFrame):
         grille.setColumnStretch(2, 1)
         v.addLayout(grille)
 
+        self.liste_charge = self.c_diode = None
+        if self.fiche.get("commande_charge"):
+            lc = QHBoxLayout()
+            lc.setSpacing(8)
+            lb = QLabel("<b>Charge</b>")
+            lb.setToolTip("Ce que ce transistor allume : une bobine (moteur, pompe, relais, électrovanne) demande "
+                          "une diode de roue libre.")
+            self.liste_charge = _Liste()
+            self.liste_charge.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.liste_charge.currentIndexChanged.connect(self._charge_choisie)
+            self.c_diode = QCheckBox("Diode posée")
+            self.c_diode.setToolTip("Diode 1N4007 en parallèle sur la charge, bande vers le +")
+            self.c_diode.setChecked(bool(comp.get("diode")))
+            self.c_diode.toggled.connect(self._diode_cochee)
+            lc.addWidget(lb)
+            lc.addWidget(self.liste_charge, 1)
+            lc.addWidget(self.c_diode)
+            v.addLayout(lc)
+
         if self.fiche["dangers"]:
             dg = QLabel("<br>".join(f"⚠ {html.escape(x, quote=False)}" for x in self.fiche["dangers"]), wordWrap=True)
             dg.setStyleSheet(f"color:{t['erreur']}")
@@ -257,6 +276,18 @@ class CarteComposant(QFrame):
             self.comp["nom"] = nom
             self.change.emit()
 
+    def _charge_choisie(self, _):
+        v = self.liste_charge.currentData()
+        if v == "auto":
+            self.comp.pop("charge", None)
+        else:
+            self.comp["charge"] = v
+        self.change.emit()
+
+    def _diode_cochee(self, oui):
+        self.comp["diode"] = oui
+        self.change.emit()
+
     def _verifie(self):
         self.comp["verifie"] = True
         if self.bandeau:
@@ -289,6 +320,20 @@ class CarteComposant(QFrame):
             cible = effectives.get(b["nom"])
             liste.setToolTip(f"{b['nom']} → {C.libelle(cible, cc) if cible is not None else 'non reliée'}")
             liste.blockSignals(False)
+        if self.liste_charge:
+            sans_choix = dict(self.comp)
+            sans_choix.pop("charge", None)
+            devinee = C.charge_de(sans_choix, lecture, cc)
+            lc = self.liste_charge
+            lc.blockSignals(True)
+            lc.clear()
+            lc.addItem({"bobine": "Auto · bobine (d'après les noms)", "autre": "Auto · sans bobine"}.get(
+                devinee, "Auto · à préciser"), "auto")
+            lc.addItem("Bobine : moteur, pompe, relais, électrovanne", "bobine")
+            lc.addItem("Sans bobine : LED, ruban, résistance chauffante", "autre")
+            lc.setCurrentIndex(max(0, lc.findData(self.comp.get("charge", "auto"))))
+            lc.blockSignals(False)
+            self.c_diode.setVisible(C.charge_de(self.comp, lecture, cc) == "bobine")
 
     @staticmethod
     def _choix(b, cc):
@@ -508,6 +553,30 @@ class PanneauCircuit(QWidget):
         he.addWidget(aide_ext, 1)
         self.ligne_ext.hide()
 
+        # alimentation de la carte elle-même (USB, jack/Vin, broche 5V, ou l'alim externe du circuit)
+        self.ligne_alim = QWidget()
+        ha = QHBoxLayout(self.ligne_alim)
+        ha.setContentsMargins(0, 0, 0, 0)
+        self.mode_alim = _Liste()
+        self.mode_alim.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mode_alim.setMinimumContentsLength(12)
+        self.mode_alim.setToolTip("Par où la carte reçoit son alimentation : sa tension est contrôlée selon la carte.")
+        self.mode_alim.currentIndexChanged.connect(self._mode_alim_change)
+        self.tension_carte = _Tension(minimum=0.0, maximum=C.TENSION_EXT[1], singleStep=0.5, decimals=1, suffix=" V")
+        self.tension_carte.setLocale(QLocale(QLocale.Language.French, QLocale.Country.France))
+        self.tension_carte.setSpecialValueText("à indiquer")
+        self.tension_carte.setToolTip("Tension branchée sur la carte : lis l'étiquette du bloc secteur ou compte "
+                                      "les piles (pile 9 V, 6 piles AA = 9 V…).")
+        self.tension_carte.valueChanged.connect(self._tension_carte_changee)
+        self.aide_alim = QLabel(wordWrap=True)
+        self.aide_alim.setObjectName("discret")
+        ha.addWidget(QLabel("Carte alimentée par :"))
+        ha.addWidget(self.mode_alim)
+        ha.addWidget(self.tension_carte)
+        ha.addWidget(self.aide_alim, 1)
+        self.ligne_alim.hide()
+        self._modes_carte = None
+
         self.schema = Schema()
         self.schema.activer_survol()
         self.schema.clic_composant.connect(self.montrer_composant)
@@ -542,6 +611,7 @@ class PanneauCircuit(QWidget):
         vc.addWidget(self.vide)
         vc.addWidget(self.chips)
         vc.addWidget(self.alertes)
+        vc.addWidget(self.ligne_alim)
         vc.addWidget(self.ligne_ext)
         vc.addLayout(barre)
         vc.addWidget(self.schema)
@@ -676,6 +746,64 @@ class PanneauCircuit(QWidget):
             self.circuit["ext_tension"] = round(v, 1)
         self._modifie()
 
+    def _mode_alim_change(self, _):
+        mode = self.mode_alim.currentData() or "usb"
+        if mode == C.mode_alim(self.circuit):
+            return
+        if mode == "usb":
+            self.circuit.pop("carte_alim", None)
+        else:
+            self.circuit["carte_alim"] = {"mode": mode}  # nouvelle broche : sa tension est à indiquer à nouveau
+        self._modifie()
+
+    def _tension_carte_changee(self, v):
+        a = self.circuit.get("carte_alim")
+        if not a:
+            return
+        if v < C.TENSION_EXT[0]:
+            a.pop("tension", None)
+        else:
+            a["tension"] = round(v, 1)
+        self._modifie()
+
+    def _maj_alim(self, vide):
+        """Ligne « Carte alimentée par » : choix possibles selon la carte, tension et plage conseillée."""
+        self.ligne_alim.setVisible(not vide and bool(self.cc["c"]))
+        if not self.cc["c"]:
+            return
+        modes = [m for m in C.ALIM_CARTE if not (m == "5v" and self.cc["c"].get("gpio"))]
+        mode = C.mode_alim(self.circuit)
+        self.mode_alim.blockSignals(True)
+        if modes != self._modes_carte or self.mode_alim.property("carte") != self.cc["nom"]:
+            self._modes_carte = modes
+            self.mode_alim.setProperty("carte", self.cc["nom"])
+            self.mode_alim.clear()
+            for m in modes:
+                lib = C.ALIM_CARTE[m]
+                if m == "vin":
+                    lib = C.broche_alim("vin", self.cc)[:1].upper() + C.broche_alim("vin", self.cc)[1:]
+                elif m == "5v":
+                    lib = f"Broche {C.broche_alim('5v', self.cc)} (tension déjà régulée)"
+                elif m == "ext":
+                    lib = f"Alim externe du circuit, sur {C.broche_alim('ext', self.cc)}"
+                self.mode_alim.addItem(lib, m)
+        self.mode_alim.setCurrentIndex(max(0, self.mode_alim.findData(mode)))
+        self.mode_alim.blockSignals(False)
+        self.tension_carte.setVisible(mode in ("vin", "5v"))
+        self.tension_carte.blockSignals(True)
+        self.tension_carte.setValue((self.circuit.get("carte_alim") or {}).get("tension") or 0.0)
+        self.tension_carte.blockSignals(False)
+        lim = C.limites_alim(mode, self.cc)
+        if mode == "usb":
+            self.aide_alim.setText("5 V du PC, 500 mA au plus")
+        elif mode == "ext":
+            self.aide_alim.setText("tension indiquée ci-dessous")
+        elif lim:
+            self.aide_alim.setText(f"conseillé {C._v(lim[0])} à {C._v(lim[1])}"
+                                   + (f", jamais plus de {C._v(lim[2])}" if lim[2] > lim[1] else ""))
+        else:
+            self.aide_alim.setText("")
+
     def montrer_composant(self, uid):
         """Clic sur un composant du schéma : sa fiche défile à l'écran et clignote."""
         carte = next((c for c in self.cartes if c.comp["uid"] == uid), None)
@@ -733,6 +861,7 @@ class PanneauCircuit(QWidget):
         self.tension_ext.blockSignals(True)
         self.tension_ext.setValue(self.circuit.get("ext_tension") or 0.0)
         self.tension_ext.blockSignals(False)
+        self._maj_alim(vide)
         self.saisie.setEnabled(bool(self.dossier))
         if not self.dossier:
             self.vide.setText(f"<span style='color:{t['texte2']}'>Ouvre un projet pour construire son circuit.</span>")
