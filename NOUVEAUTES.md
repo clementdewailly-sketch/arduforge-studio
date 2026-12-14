@@ -1,3 +1,27 @@
+## Nouveautés de la 1.19.0
+
+- **Usure de la mémoire signalée** : à chaque vérification, l'appli repère les écritures faites à chaque tour de
+  loop(), sans condition :
+  - `EEPROM.write()` sur les cartes Arduino (alerte rouge, aussi dans la fenêtre de téléversement) : chaque case
+    ne supporte qu'environ 100 000 écritures, et write() la réécrit même si la valeur n'a pas changé. Elle peut
+    être usée pour toujours en quelques minutes ;
+  - `EEPROM.put()` et `EEPROM.update()`, qui usent la mémoire dès que la valeur change souvent (mesure, compteur) ;
+  - sur ESP32 et ESP8266, `EEPROM.commit()` et les `put…()` de Preferences, qui effacent la mémoire flash.
+  Une écriture placée dans un if (ou un else, while, switch) n'est pas signalée.
+- **Entrée flottante** : le Circuit signale un bouton, un contact ou un capteur à sortie à collecteur ouvert (effet
+  Hall, bouton SW d'un joystick ou d'un encodeur) que le code lit en `pinMode(…, INPUT)`, ou sans pinMode, sans
+  résistance de tirage. La lecture changerait au hasard : passe en `INPUT_PULLUP`, ou pose une résistance de
+  10 kΩ vers le 5V (vers le 3,3 V sur les cartes 3,3 V).
+- **Courant par groupe de broches pour Leonardo et Micro** : les 4 groupes de ports de l'ATmega32U4 (C6–C7,
+  D0–D7, B0–B7 et E6, F) supportent chacun 100 mA au plus. Rouge au-delà, orange à partir de 75 %, comme sur
+  Uno et Mega.
+- **Éditeur embelli** :
+  - l'accolade, la parenthèse ou le crochet correspondant s'allume quand le curseur touche l'un des deux (en
+    rouge s'il n'a pas de partenaire), sans tenir compte des commentaires et des chaînes ;
+  - de fins guides d'indentation verticaux montrent chaque bloc, et celui du bloc `{ }` où tu te trouves prend la
+    couleur d'accent du thème.
+  Désactivable dans Affichage > Apparence > Éditeur.
+
 ## Nouveautés de la 1.18.0
 
 - **Alimentation de la carte contrôlée** : dans le panneau Circuit, la ligne « Carte alimentée par » indique d'où

@@ -47,8 +47,16 @@ _GROUPES_2560 = [({14, 15, 39} | set(range(22, 30)), 200, "J, A et G2"),
                  ({6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 50, 51, 52, 53}, 200, "B, H, G3 et G4"),
                  ({0, 1, 2, 3, 4, 5}, 100, "E et G5"),
                  (set(range(54, 70)), 100, "F et K")]
+# ATmega32U4 (Leonardo, Micro) : 100 mA par groupe (fiche technique 7766, § 29.2, note 4). Broches Arduino :
+# PC6 = 5, PC7 = 13 ; port D = 0–4, 6, 12 (A6 = 24, A7 = 25, A11 = 29) ; port B = 8–11, 14–17 (A8–A10 = 26–28)
+# et PE6 = 7 ; port F = A0–A5 (18–23).
+_GROUPES_32U4 = [({5, 13}, 100, "C6 et C7"),
+                 ({0, 1, 2, 3, 4, 6, 12, 24, 25, 29}, 100, "D0–D7"),
+                 ({7, 8, 9, 10, 11, 14, 15, 16, 17, 26, 27, 28}, 100, "B0–B7 et E6"),
+                 (set(range(18, 24)), 100, "F0, F1 et F4–F7")]
 GROUPES_BROCHES = {"Uno": _GROUPES_328P, "Nano": _GROUPES_328P, "Pro Mini": _GROUPES_328P,
-                   "Mega": _GROUPES_2560, "Mega ADK": _GROUPES_2560}
+                   "Mega": _GROUPES_2560, "Mega ADK": _GROUPES_2560,
+                   "Leonardo": _GROUPES_32U4, "Micro": _GROUPES_32U4}
 TENSION_EXT = (1.0, 60.0)  # tensions acceptées pour l'alimentation externe (V)
 
 # Alimentation de la carte elle-même. Tensions : (conseillé min, conseillé max, maximum) en V.
@@ -467,6 +475,23 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
                                                  f"code met cette broche en sortie ({fn}). Les deux sorties se "
                                                  "court-circuitent et peuvent abîmer la broche de la carte. Mets-la "
                                                  "en entrée : pinMode(…, INPUT) ou INPUT_PULLUP.", uid))
+            # contact ou sortie à collecteur ouvert : rien ne fixe la tension au repos sans résistance de tirage
+            if role == "entree" and (f.get("logique") is None or bn == "SW") \
+                    and not any(t[1] == bn for t in f.get("tirages", [])):
+                fns = lecture.utilisees.get(cible, [])
+                tirage = any(x.startswith("pinMode INPUT_PULL") for x in fns)
+                en_input = "pinMode INPUT" in fns
+                sans_mode = "digitalRead" in fns and not any(x.startswith("pinMode") for x in fns) \
+                    and "INPUT_PULL" not in lecture.tout
+                if not tirage and (en_input or sans_mode):
+                    quoi = "pinMode(…, INPUT)" if en_input else "aucun pinMode (INPUT par défaut)"
+                    res.append(Remarque("attention", f"{nom} : au repos, rien ne fixe la tension de {lib} (contact ou "
+                                                     f"sortie à collecteur ouvert), et le code la lit avec {quoi}, "
+                                                     "sans résistance de tirage. L'entrée "
+                                                     "« flotte » : la lecture change au hasard (appuis fantômes). "
+                                                     "Écris pinMode(…, INPUT_PULLUP), ou pose une résistance de "
+                                                     "10 kΩ entre la broche et le "
+                                                     f"{'3,3 V' if log and log < 4 else '5V'} de la carte.", uid))
             # niveaux logiques
             sortie = f.get("logique")
             v_sortie = v_comp if sortie == "alim" else sortie

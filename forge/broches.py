@@ -329,7 +329,73 @@ def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = Non
 
     _minuteries(c, tout, appels, alerter)
     _interruptions(textes, c, numero, alerter)
+    _usure_memoire(textes, c, alerter)
     return alertes
+
+
+# ---------------------------------------------------------------------------- usure de l'EEPROM / de la flash
+_LOOP = re.compile(r"\bvoid\s+loop\s*\(\s*(?:void)?\s*\)\s*\{")
+_ECRITURES = re.compile(r"\bEEPROM\s*\.\s*(write|update|put|commit)\s*\(|"
+                        r"\b([A-Za-z_]\w*)\s*\.\s*(put(?:U?Char|U?Short|U?Int|U?Long(?:64)?|Float|Double|Bool|String"
+                        r"|Bytes))\s*\(")
+_CONDITION = re.compile(r"\b(?:if|else|while|switch|case|default)\b|\?")
+
+
+def _sans_condition(corps: str, pos: int) -> bool:
+    """Vrai si l'instruction en `pos` s'exécute à chaque tour (aucun if, else, while, switch au-dessus d'elle)."""
+    debut = max(corps.rfind(";", 0, pos), corps.rfind("{", 0, pos), corps.rfind("}", 0, pos))
+    if _CONDITION.search(corps[debut + 1:pos]):  # if (…) EEPROM.write(…); sans accolades
+        return False
+    pile = []  # accolades ouvertes au-dessus de pos
+    for i in range(1, pos):  # corps[0] est l'accolade de loop()
+        if corps[i] == "{":
+            pile.append(i)
+        elif corps[i] == "}" and pile:
+            pile.pop()
+    for i in pile:
+        avant = max(corps.rfind(";", 0, i), corps.rfind("{", 0, i), corps.rfind("}", 0, i))
+        if _CONDITION.search(corps[avant + 1:i]):
+            return False
+    return True
+
+
+def _usure_memoire(textes: dict[str, str], c, alerter):
+    """Écriture en EEPROM ou en flash à chaque tour de loop() : la mémoire s'use pour toujours."""
+    tout = "\n".join(textes.values())
+    # ESP : EEPROM émulée en RAM, écrite en flash par commit() (carte inconnue : d'après le code)
+    esp = bool(c.get("gpio")) if c else bool(re.search(r"\bEEPROM\s*\.\s*(?:commit|begin\s*\(\s*\w)", tout))
+    prefs = set(re.findall(r"\bPreferences\s+([A-Za-z_]\w*)\s*;", tout))
+    for f, t in textes.items():
+        m = _LOOP.search(t)
+        if not m:
+            continue
+        debut = m.end() - 1
+        corps = t[debut:_fin_bloc(t, debut)]
+        for e in _ECRITURES.finditer(corps):
+            fn = e.group(1)
+            if e.group(2) and e.group(2) not in prefs:
+                continue  # .putInt(…) d'un autre objet que Preferences
+            if not _sans_condition(corps, e.start()):
+                continue
+            ligne = t.count("\n", 0, debut + e.start()) + 1
+            if fn == "write" and not esp:
+                alerter(f, ligne, "EEPROM.write() à chaque tour de loop() : chaque case de l'EEPROM supporte environ "
+                                  "100 000 écritures, et write() la réécrit même si la valeur n'a pas changé. Elle "
+                                  "peut être usée pour toujours en quelques minutes. Écris seulement quand c'est "
+                                  "utile (dans un if), et préfère EEPROM.update() ou EEPROM.put(), qui n'écrivent "
+                                  "que les octets modifiés.", grave=True, cle=("usure", f, ligne))
+            elif fn in ("update", "put") and not esp:
+                alerter(f, ligne, f"EEPROM.{fn}() à chaque tour de loop() : chaque fois que la valeur change (mesure, "
+                                  "compteur…), une case de l'EEPROM s'use (environ 100 000 écritures). Enregistre "
+                                  "seulement de temps en temps ou quand c'est nécessaire (dans un if).",
+                        cle=("usure", f, ligne))
+            elif fn == "commit" or e.group(3):
+                quoi = "EEPROM.commit()" if fn == "commit" else f"{e.group(2)}.{e.group(3)}()"
+                alerter(f, ligne, f"{quoi} à chaque tour de loop() : chaque enregistrement qui change la valeur "
+                                  "efface et réécrit la mémoire flash, qui ne supporte qu'environ 10 000 à 100 000 "
+                                  "effacements. Enregistre seulement quand c'est nécessaire (dans un if), par exemple "
+                                  "quand la valeur a changé et au plus toutes les quelques minutes.",
+                        cle=("usure", f, ligne))
 
 
 def _minuteries(c, tout: str, appels: list, alerter):

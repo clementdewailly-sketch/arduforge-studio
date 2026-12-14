@@ -74,6 +74,26 @@ def auto_test(app):
     acc._circuits["x"] = (None, (1, "ok"), circuit.vers_montage(circ, lec, cc, compact=True))
     if acc.apercu("x", 2.0) is None or acc.apercu("x", 2.0).isNull():
         sys.exit(15)
+    from forge import broches  # EEPROM.write à chaque tour de loop() : usure signalée en grave
+    if not any(a.grave and "EEPROM.write" in a.texte for a in broches.analyser(
+            {"a.ino": "#include <EEPROM.h>\nvoid loop() {\n  EEPROM.write(0, analogRead(A0) / 4);\n}"},
+            "arduino:avr:uno")):
+        sys.exit(16)
+    circ7 = {"version": 1, "composants": []}  # bouton lu en INPUT sans résistance de tirage : entrée flottante
+    circuit.ajouter(circ7, composants.PAR_ID["bouton"])
+    lec7 = circuit.lire_code({"a.ino": "#define BOUTON 2\nvoid setup() { pinMode(BOUTON, INPUT); }"}, circ7, cc3)
+    if not any("flotte" in r.texte for r in circuit.verifier(circ7, lec7, cc3)):
+        sys.exit(17)
+    circ8 = {"version": 1, "composants": []}  # 4 buzzers actifs sur A0–A3 d'un Leonardo : groupe F dépassé
+    for n in range(18, 22):
+        circuit.ajouter(circ8, composants.PAR_ID["buzzer_actif"])["liaisons"]["+"] = n
+    cc8 = circuit.carte_circuit("arduino:avr:leonardo")
+    lec8 = circuit.lire_code({"a.ino": ""}, circ8, cc8)
+    if not any(r.niveau == "grave" and "groupe" in r.texte for r in circuit.verifier(circ8, lec8, cc8)):
+        sys.exit(18)
+    from forge import editor  # accolade correspondante, hors commentaires et chaînes
+    if editor.paire_appariee(editor.masque_code('f("}") { x; } // }'), 7) != (7, 12):
+        sys.exit(19)
     # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
     srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
     cli = session.ClientSession(app)

@@ -337,6 +337,10 @@ class DialogueApparence(QDialog):
         self.paires = QCheckBox("Fermer automatiquement ( ) [ ] { } et les guillemets", checked=editor.PAIRES_AUTO)
         self.paires.toggled.connect(lambda v: setattr(editor, "PAIRES_AUTO", v))
         f.addRow("", self.paires)
+        self.guides_initial = editor.GUIDES
+        self.guides = QCheckBox("Guides d'indentation et accolade correspondante en couleur", checked=editor.GUIDES)
+        self.guides.toggled.connect(self._maj_guides)
+        f.addRow("", self.guides)
 
         general = QWidget()
         v = QVBoxLayout(general)
@@ -520,12 +524,25 @@ class DialogueApparence(QDialog):
         self.r.setValue("amplitude", self.amplitude.currentData())
         self.r.setValue("ondes_clic", self.ondes.isChecked())
         self.r.setValue("paires_auto", self.paires.isChecked())
+        self.r.setValue("guides_indent", self.guides.isChecked())
         self.accept()
+
+    @staticmethod
+    def _maj_guides(actif):
+        """Guides d'indentation : appliqués tout de suite aux éditeurs ouverts (aperçu)."""
+        from . import editor
+        editor.GUIDES = actif
+        for w in QApplication.allWidgets():
+            if isinstance(w, editor.EditeurCode):
+                w._surligner_ligne()
+                w.viewport().update()
 
     def reject(self):
         themes.definir_presets(self.presets_initiaux)
         from . import editor
         editor.PAIRES_AUTO = self.paires_initial
+        if editor.GUIDES != self.guides_initial:
+            self._maj_guides(self.guides_initial)
         animations.definir(self.anim_initial, themes.get(self.initial[0]))
         animations.configurer(*self.anim_init)
         from . import polices

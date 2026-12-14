@@ -130,6 +130,39 @@ class _ZoneNumeros(QWidget):
 PAIRES = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
 FERMANTS = {")", "]", "}"}
 PAIRES_AUTO = True  # réglage Apparence > Éditeur
+GUIDES = True  # guides d'indentation et accolade correspondante (Apparence > Éditeur)
+OUVRANTS = {"(": ")", "[": "]", "{": "}"}
+_MASQUE = re.compile(r'//[^\n]*|/\*.*?(?:\*/|$)|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
+
+
+def masque_code(texte: str) -> str:
+    """Le texte avec commentaires et chaînes remplacés par des espaces (même longueur)."""
+    return _MASQUE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), texte)
+
+
+def paire_appariee(masque: str, pos: int):
+    """Parenthèse, crochet ou accolade touchant le curseur (juste après, sinon juste avant) et sa correspondante.
+    Renvoie (position, position correspondante ou None) ou None si le curseur ne touche aucun de ces caractères."""
+    for i in (pos, pos - 1):
+        if not 0 <= i < len(masque):
+            continue
+        ch = masque[i]
+        if ch in OUVRANTS:
+            ferme, pas, fin = OUVRANTS[ch], 1, len(masque)
+        elif ch in FERMANTS:
+            ferme, pas, fin = next(o for o, f in OUVRANTS.items() if f == ch), -1, -1
+        else:
+            continue
+        prof = 0
+        for j in range(i, fin, pas):
+            if masque[j] == ch:
+                prof += 1
+            elif masque[j] == ferme:
+                prof -= 1
+                if prof == 0:
+                    return i, j
+        return i, None
+    return None
 
 
 LARGEUR_BULLE = 520
@@ -285,6 +318,9 @@ class EditeurCode(QPlainTextEdit):
         self.textChanged.connect(self.minuteur_symboles.start)
         self.minuteur_symboles.start()
 
+        self._masque, self._masque_rev = "", -1  # texte sans commentaires ni chaînes (accolade correspondante)
+        self._unite = (-1, 2)  # (révision, largeur d'un niveau d'indentation)
+        self._guide_actif = None  # (ligne de {, ligne de }, colonne) du bloc où se trouve le curseur
         self.blockCountChanged.connect(lambda _: self._maj_marge())
         self.updateRequest.connect(self._maj_zone)
         self.cursorPositionChanged.connect(self._surligner_ligne)
@@ -326,6 +362,7 @@ class EditeurCode(QPlainTextEdit):
         self.coloration.appliquer_theme(self.theme)
         self._surligner_ligne()
         self.zone.update()
+        self.viewport().update()
 
     def changer_police(self, taille, famille=""):
         f = self.font()
@@ -387,7 +424,100 @@ class EditeurCode(QPlainTextEdit):
             ch.format.setBackground(couleur)
             ch.cursor = self._plage(debut, fin)
             selections.append(ch)
+        self._guide_actif = None
+        paire = self._paire_curseur() if GUIDES else None
+        if paire:
+            i, j = paire
+            couleur = QColor(self.theme["accent" if j is not None else "erreur"])
+            couleur.setAlphaF(0.26)
+            for k in (i, j):
+                if k is None:
+                    continue
+                sel_b = QTextEdit.ExtraSelection()
+                sel_b.format.setBackground(couleur)
+                sel_b.format.setFontWeight(QFont.Weight.Bold)
+                cur = QTextCursor(self.document())
+                cur.setPosition(k)
+                cur.setPosition(k + 1, QTextCursor.MoveMode.KeepAnchor)
+                sel_b.cursor = cur
+                selections.append(sel_b)
+            if j is not None and self._masque[i] in "{}":
+                doc = self.document()
+                a, b = sorted((i, j))
+                bloc_a, bloc_b = doc.findBlock(a), doc.findBlock(b)
+                if bloc_b.blockNumber() - bloc_a.blockNumber() > 1:
+                    texte_a = bloc_a.text()
+                    self._guide_actif = (bloc_a.blockNumber(), bloc_b.blockNumber(),
+                                         len(texte_a) - len(texte_a.lstrip(" \t")))
+        avant = getattr(self, "_guide_dessine", None)
         self.setExtraSelections(selections)
+        if self._guide_actif != avant:
+            self._guide_dessine = self._guide_actif
+            self.viewport().update()
+
+    def _paire_curseur(self):
+        """Accolade, parenthèse ou crochet sous le curseur et sa correspondante (hors commentaires et chaînes)."""
+        doc = self.document()
+        if self._masque_rev != doc.revision():
+            texte = self.toPlainText()
+            # caractères hors du plan de base (émojis) : positions Qt décalées, on ne surligne rien
+            self._masque = masque_code(texte) if len(texte) == doc.characterCount() - 1 else ""
+            self._masque_rev = doc.revision()
+        if not self._masque or self.textCursor().hasSelection():
+            return None
+        return paire_appariee(self._masque, self.textCursor().position())
+
+    def _unite_indent(self) -> int:
+        """Largeur d'un niveau d'indentation du fichier (2 ou 4 espaces le plus souvent)."""
+        doc = self.document()
+        if self._unite[0] != doc.revision():
+            retraits = []
+            bloc = doc.begin()
+            while bloc.isValid() and len(retraits) < 400:
+                t = bloc.text().expandtabs(2)
+                if t.strip() and not t.lstrip().startswith(("*", "#")):
+                    r = len(t) - len(t.lstrip(" "))
+                    if r:
+                        retraits.append(r)
+                bloc = bloc.next()
+            self._unite = (doc.revision(), max(2, min(8, min(retraits))) if retraits else 2)
+        return self._unite[1]
+
+    def _peindre_guides(self):
+        """Fins traits verticaux à chaque niveau d'indentation ; celui du bloc { } du curseur en couleur d'accent."""
+        p = QPainter(self.viewport())
+        unite = self._unite_indent()
+        espace = self.fontMetrics().horizontalAdvance(" ")
+        gauche = self.contentOffset().x() + self.document().documentMargin()
+        normal = QColor(self.theme["num"])
+        normal.setAlphaF(0.45)
+        actif = QColor(self.theme["accent"])
+        actif.setAlphaF(0.75)
+        bloc = self.firstVisibleBlock()
+        bas_vue = self.viewport().rect().bottom()
+        while bloc.isValid():
+            geo = self.blockBoundingGeometry(bloc).translated(self.contentOffset())
+            if geo.top() > bas_vue:
+                break
+            if bloc.isVisible():
+                t = bloc.text().expandtabs(2)
+                if not t.strip():  # ligne vide : les guides de la ligne suivante la traversent
+                    suivant, n = bloc.next(), 0
+                    while suivant.isValid() and not suivant.text().strip() and n < 50:
+                        suivant, n = suivant.next(), n + 1
+                    t = suivant.text().expandtabs(2) if suivant.isValid() else ""
+                    retrait = min(len(t) - len(t.lstrip(" ")), 200)
+                else:
+                    retrait = len(t) - len(t.lstrip(" "))
+                num = bloc.blockNumber()
+                for col in range(0, retrait, unite):
+                    g = self._guide_actif
+                    est_actif = g and g[0] < num < g[1] and col == g[2] - g[2] % unite
+                    p.setPen(actif if est_actif else normal)
+                    x = round(gauche + col * espace) + 1
+                    p.drawLine(x, round(geo.top()), x, round(geo.bottom()) - 1)
+            bloc = bloc.next()
+        p.end()
 
     # --- saisie -----------------------------------------------------------
     liaison = None  # session à plusieurs : document partagé (voir session.LiaisonEditeur)
@@ -395,6 +525,8 @@ class EditeurCode(QPlainTextEdit):
 
     def paintEvent(self, e):
         super().paintEvent(e)
+        if GUIDES:
+            self._peindre_guides()
         if self.curseurs_distants:
             from .session import dessiner_curseurs
             dessiner_curseurs(self)
