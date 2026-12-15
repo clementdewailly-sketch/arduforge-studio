@@ -4,10 +4,10 @@ import json
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QPointF, QRectF, QStringListModel, Qt, QTimer, Signal
+from PySide6.QtCore import QLocale, QPointF, QRectF, QSize, QStringListModel, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
-                               QGraphicsOpacityEffect, QGridLayout,
+                               QBoxLayout, QGraphicsOpacityEffect, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
@@ -88,10 +88,56 @@ def icone_categorie(categorie: str, couleur: QColor, taille: int = 30) -> QPixma
 
 
 class _Liste(QComboBox):
-    """Liste déroulante qui ne change pas de valeur à la molette (on fait défiler le panneau sans risque)."""
+    """Liste déroulante qui ne change pas de valeur à la molette (on fait défiler le panneau sans risque).
+
+    Dans un panneau étroit, son texte est abrégé avec « … » ; le texte complet reste en infobulle.
+    """
+
+    def __init__(self, parent=None, infobulle=True):
+        super().__init__(parent)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(8)
+        if infobulle:
+            self.currentTextChanged.connect(self.setToolTip)
 
     def wheelEvent(self, e):
         e.ignore()
+
+
+class _LigneSouple(QWidget):
+    """Ligne de réglages qui passe en colonne quand le panneau est trop étroit pour la tenir sur une ligne."""
+
+    def __init__(self, parent=None, espacement=8):
+        super().__init__(parent)
+        self.boite = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.boite.setContentsMargins(0, 0, 0, 0)
+        self.boite.setSpacing(espacement)
+
+    def addWidget(self, w, etirement=0):
+        self.boite.addWidget(w, etirement)
+
+    def addStretch(self):
+        self.boite.addStretch()
+
+    def _visibles(self):
+        items = (self.boite.itemAt(i) for i in range(self.boite.count()))
+        return [it.widget() for it in items if it.widget() is not None and not it.widget().isHidden()]
+
+    def _largeur_ligne(self) -> int:
+        ws = self._visibles()
+        return sum(w.sizeHint().width() for w in ws) + self.boite.spacing() * max(0, len(ws) - 1)
+
+    def minimumSizeHint(self):
+        largeur = max((w.minimumSizeHint().width() for w in self._visibles()), default=0)
+        return QSize(largeur, super().minimumSizeHint().height())
+
+    def resizeEvent(self, e):
+        sens = QBoxLayout.Direction.LeftToRight if e.size().width() >= self._largeur_ligne() \
+            else QBoxLayout.Direction.TopToBottom
+        if self.boite.direction() != sens:
+            self.boite.setDirection(sens)
+            self.updateGeometry()  # la hauteur change : le panneau refait sa mise en page
+        super().resizeEvent(e)
 
 
 class _Tension(QDoubleSpinBox):
@@ -127,6 +173,7 @@ class CarteComposant(QFrame):
         self.titre.setObjectName("titreComposant")
         self.titre.setToolTip("Nom dans ce projet (clique pour le changer)")
         self.titre.editingFinished.connect(self._renommer)
+        self.titre.setCursorPosition(0)  # nom long : on en voit le début
         haut.addWidget(self.titre, 1)
         b_x = QToolButton(text="✕", toolTip="Retirer du circuit")
         b_x.clicked.connect(lambda: self.retirer.emit(comp["uid"]))
@@ -137,7 +184,7 @@ class CarteComposant(QFrame):
         pastille = QLabel(cat)
         pastille.setStyleSheet(f"color:{coul.name()}; background:rgba({coul.red()},{coul.green()},{coul.blue()},40);"
                                " border-radius:8px; padding:1px 8px; font-size:8pt; font-weight:600")
-        sous.addWidget(pastille)
+        sous.addWidget(pastille, 0, Qt.AlignmentFlag.AlignTop)
         if self.fiche["nom"] != comp["nom"]:
             nom_fiche = QLabel(self.fiche["nom"], wordWrap=True)
             nom_fiche.setStyleSheet(f"color:{t['texte3']}")
@@ -187,6 +234,7 @@ class CarteComposant(QFrame):
             nom.setToolTip(b["description"])
             role = QLabel(K.ROLES[b["role"]] + (" (facultative)" if b.get("option") else ""))
             role.setStyleSheet(f"color:{t['texte3']}; font-size:8.5pt")
+            role.setWordWrap(True)
             liste = _Liste()
             liste.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             self.listes[b["nom"]] = liste
@@ -199,8 +247,7 @@ class CarteComposant(QFrame):
 
         self.liste_charge = self.c_diode = None
         if self.fiche.get("commande_charge"):
-            lc = QHBoxLayout()
-            lc.setSpacing(8)
+            lc = _LigneSouple(espacement=8)
             lb = QLabel("<b>Charge</b>")
             lb.setToolTip("Ce que ce transistor allume : une bobine (moteur, pompe, relais, électrovanne) demande "
                           "une diode de roue libre.")
@@ -214,7 +261,7 @@ class CarteComposant(QFrame):
             lc.addWidget(lb)
             lc.addWidget(self.liste_charge, 1)
             lc.addWidget(self.c_diode)
-            v.addLayout(lc)
+            v.addWidget(lc)
 
         if self.fiche["dangers"]:
             dg = QLabel("<br>".join(f"⚠ {html.escape(x, quote=False)}" for x in self.fiche["dangers"]), wordWrap=True)
@@ -227,7 +274,7 @@ class CarteComposant(QFrame):
             self.conseils.setStyleSheet(f"color:{t['texte2']}")
             self.conseils.hide()
             self.b_conseils.toggled.connect(self._basculer_conseils)
-            ligne = QHBoxLayout()
+            ligne = _LigneSouple(espacement=6)
             ligne.addWidget(self.b_conseils)
             ligne.addStretch()
             if self.fiche.get("bibliotheque"):
@@ -235,7 +282,7 @@ class CarteComposant(QFrame):
                 bl.setToolTip("Ouvrir le gestionnaire de bibliothèques sur ce nom")
                 bl.clicked.connect(lambda: self.bibliotheque.emit(self.fiche["bibliotheque"]))
                 ligne.addWidget(bl)
-            v.addLayout(ligne)
+            v.addWidget(ligne)
             v.addWidget(self.conseils)
 
     def definir_niveau(self, niveau):
@@ -536,9 +583,7 @@ class PanneauCircuit(QWidget):
         self.alertes.setObjectName("alertesCircuit")
         self.alertes.hide()
 
-        self.ligne_ext = QWidget()
-        he = QHBoxLayout(self.ligne_ext)
-        he.setContentsMargins(0, 0, 0, 0)
+        self.ligne_ext = he = _LigneSouple()
         self.tension_ext = _Tension(minimum=0.0, maximum=C.TENSION_EXT[1], singleStep=0.5, decimals=1, suffix=" V")
         self.tension_ext.setLocale(QLocale(QLocale.Language.French, QLocale.Country.France))  # « 12,0 V »
         self.tension_ext.setSpecialValueText("à indiquer")
@@ -546,7 +591,7 @@ class PanneauCircuit(QWidget):
                                     "est contrôlé avec elle.\nExemples : 4 piles AA = 6 V, pile 9 V, bloc secteur "
                                     "12 V. Lis l'étiquette de ton alimentation.")
         self.tension_ext.valueChanged.connect(self._tension_changee)
-        aide_ext = QLabel("4 piles AA = 6 V · pile 9 V · bloc 12 V")
+        aide_ext = QLabel("4 piles AA = 6 V · pile 9 V · bloc 12 V", wordWrap=True)
         aide_ext.setObjectName("discret")
         he.addWidget(QLabel("Alim externe :"))
         he.addWidget(self.tension_ext)
@@ -554,11 +599,8 @@ class PanneauCircuit(QWidget):
         self.ligne_ext.hide()
 
         # alimentation de la carte elle-même (USB, jack/Vin, broche 5V, ou l'alim externe du circuit)
-        self.ligne_alim = QWidget()
-        ha = QHBoxLayout(self.ligne_alim)
-        ha.setContentsMargins(0, 0, 0, 0)
-        self.mode_alim = _Liste()
-        self.mode_alim.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.ligne_alim = ha = _LigneSouple()
+        self.mode_alim = _Liste(infobulle=False)
         self.mode_alim.setMinimumContentsLength(12)
         self.mode_alim.setToolTip("Par où la carte reçoit son alimentation : sa tension est contrôlée selon la carte.")
         self.mode_alim.currentIndexChanged.connect(self._mode_alim_change)
@@ -586,7 +628,7 @@ class PanneauCircuit(QWidget):
         self.b_materiel.setToolTip("Liste de ce qu'il faut pour câbler ce circuit (à copier ou enregistrer)")
         self.b_materiel.clicked.connect(self._materiel)
         barre = QHBoxLayout()
-        self.resume = QLabel()
+        self.resume = QLabel(wordWrap=True)
         self.resume.setObjectName("discret")
         barre.addWidget(self.resume, 1)
         barre.addWidget(self.b_materiel)

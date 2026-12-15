@@ -1,15 +1,16 @@
 """Éditeur C++ : numéros de ligne, coloration syntaxique, indentation automatique."""
+import difflib
 import html
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QRect, QTimer, QRegularExpression, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QPointF, QRect, QTimer, QRegularExpression, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QKeySequence, QTextDocument, QFont, QFontDatabase, QPainter, QSyntaxHighlighter,
-                           QTextCharFormat, QTextCursor, QTextFormat)
+                           QPolygonF, QTextCharFormat, QTextCursor, QTextFormat)
 from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
 
 from . import mise_en_forme, polices
-from .animations import fondu_entree
+from .animations import Anim, duree, fondu_entree
 
 from . import theme as themes
 from .snippets import developper
@@ -277,6 +278,22 @@ class Infobulle(QFrame):
             self.update()
 
 
+def lignes_modifiees(avant: list[str], apres: list[str]) -> tuple[dict[int, str], set[int]]:
+    """Différences par ligne : ({n° de ligne actuelle: "ajout" | "modif"}, {n° de ligne suivie d'une suppression})."""
+    marques, suppressions = {}, set()
+    sm = difflib.SequenceMatcher(None, avant, apres, autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "insert":
+            marques.update({j: "ajout" for j in range(j1, j2)})
+        elif op == "replace":  # n lignes remplacées par m : n modifiées, le reste ajouté (ou supprimé)
+            marques.update({j: "modif" if j - j1 < i2 - i1 else "ajout" for j in range(j1, j2)})
+            if i2 - i1 > j2 - j1:
+                suppressions.add(j2 - 1)
+        elif op == "delete":
+            suppressions.add(max(0, j1 - 1) if j1 else -1)
+    return marques, suppressions
+
+
 class EditeurCode(QPlainTextEdit):
     modifie = Signal(bool)
     demande = Signal(str, str)  # consigne, extrait de code -> assistant
@@ -321,6 +338,14 @@ class EditeurCode(QPlainTextEdit):
         self._masque, self._masque_rev = "", -1  # texte sans commentaires ni chaînes (accolade correspondante)
         self._unite = (-1, 2)  # (révision, largeur d'un niveau d'indentation)
         self._guide_actif = None  # (ligne de {, ligne de }, colonne) du bloc où se trouve le curseur
+        # marques de modification dans la marge : comparées au texte du dernier enregistrement
+        self._reference: list[str] = []
+        self._marques: dict[int, str] = {}
+        self._suppressions: set[int] = set()
+        self._opacite_marques = 1.0
+        self._fondu_marques = None
+        self.minuteur_marques = QTimer(self, singleShot=True, interval=250, timeout=self._maj_marques)
+        self.textChanged.connect(self.minuteur_marques.start)
         self.blockCountChanged.connect(lambda _: self._maj_marge())
         self.updateRequest.connect(self._maj_zone)
         self.cursorPositionChanged.connect(self._surligner_ligne)
@@ -337,6 +362,10 @@ class EditeurCode(QPlainTextEdit):
             texte = self.chemin.read_text(encoding="latin-1")
         self.setPlainText(texte)
         self.document().setModified(False)
+        self._reference = texte.split("\n")
+        self.minuteur_marques.stop()
+        self._marques, self._suppressions = {}, set()
+        self.zone.update()
 
     def enregistrer(self) -> bool:
         try:
@@ -347,7 +376,38 @@ class EditeurCode(QPlainTextEdit):
             QMessageBox.critical(self, "Erreur", f"Impossible d'enregistrer {self.chemin.name} :\n{e}")
             return False
         self.document().setModified(False)
+        self._reference = self.toPlainText().split("\n")
+        self.minuteur_marques.stop()
+        self._effacer_marques()
         return True
+
+    # --- marques de modification ------------------------------------------
+    def _maj_marques(self):
+        if self._fondu_marques is not None:
+            self._fondu_marques.stop()
+            self._fondu_marques = None
+        self._opacite_marques = 1.0
+        self._marques, self._suppressions = lignes_modifiees(self._reference, self.toPlainText().split("\n"))
+        self.zone.update()
+
+    def _effacer_marques(self):
+        """Après l'enregistrement : les marques s'effacent en fondu."""
+        if not self._marques and not self._suppressions:
+            return
+
+        def pas(v):
+            self._opacite_marques = v
+            self.zone.update()
+
+        def fin():
+            self._fondu_marques = None
+            self._marques, self._suppressions = {}, set()
+            self._opacite_marques = 1.0
+            self.zone.update()
+
+        if self._fondu_marques is not None:
+            self._fondu_marques.stop()
+        self._fondu_marques = Anim(self, duree(450), pas, fin, depart=1.0, arrivee=0.0).start()
 
     @property
     def est_modifie(self) -> bool:
@@ -398,15 +458,38 @@ class EditeurCode(QPlainTextEdit):
         haut = round(self.blockBoundingGeometry(bloc).translated(self.contentOffset()).top())
         bas = haut + round(self.blockBoundingRect(bloc).height())
         courant = self.textCursor().blockNumber()
+        x_marque = self.zone.width() - 7
+        couleurs = {"ajout": QColor(self.theme["succes"]), "modif": QColor(self.theme["accent"])}
+        for c in couleurs.values():
+            c.setAlphaF(0.85 * self._opacite_marques)
+        rouge = QColor(self.theme["erreur"])
+        rouge.setAlphaF(0.9 * self._opacite_marques)
+        if -1 in self._suppressions and num == 0:  # lignes supprimées tout en haut
+            self._triangle(p, x_marque, haut, rouge)
         while bloc.isValid() and haut <= event.rect().bottom():
             if bloc.isVisible() and bas >= event.rect().top():
                 p.setPen(QColor(self.theme["texte"] if num == courant else self.theme["num"]))
                 p.drawText(0, haut, self.zone.width() - 14, self.fontMetrics().height(),
                            Qt.AlignmentFlag.AlignRight, str(num + 1))
+                genre = self._marques.get(num)
+                if genre:
+                    p.fillRect(QRect(x_marque, haut + 1, 3, bas - haut - 1), couleurs[genre])
+                if num in self._suppressions:
+                    self._triangle(p, x_marque, bas, rouge)
             bloc = bloc.next()
             haut = bas
             bas = haut + round(self.blockBoundingRect(bloc).height())
             num += 1
+
+    @staticmethod
+    def _triangle(p: QPainter, x: int, y: int, couleur: QColor):
+        """Petit triangle rouge entre deux lignes : des lignes ont été supprimées ici."""
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(couleur)
+        p.drawPolygon(QPolygonF([QPointF(x - 1, y - 4), QPointF(x + 5, y), QPointF(x - 1, y + 4)]))
+        p.restore()
 
     def _surligner_ligne(self):
         sel = QTextEdit.ExtraSelection()

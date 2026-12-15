@@ -453,6 +453,26 @@ CATALOGUE = [
        conseils=["Écran gourmand en données : une carte ESP32 l'anime bien plus vite qu'un Uno.",
                  "Sur une carte 5 V, adaptateur de niveau (ou résistances de 1 kΩ en série) sur les signaux."],
        dangers=["Les entrées de l'écran ne supportent pas 5 V : sans adaptateur, il peut être détruit."]),
+    _f("epaper", "E-paper", "Écran e-paper (encre électronique) SPI 1,54–2,9\" (GxEPD2)", "Écrans et affichage",
+       ["e-paper", "epaper", "e-ink", "eink", "encre electronique", "papier electronique", "gxepd2", "waveshare"],
+       "Écran à encre électronique : l'image reste affichée sans courant. Rafraîchissement lent (1 à 2 s). "
+       "Signaux en 3,3 V.",
+       (3.0, 3.6), 8,
+       [("VCC", "alim", "Alimentation 3,3 V"), ("GND", "masse", "Masse"), ("DIN", "mosi", "Données SPI (MOSI)"),
+        ("CLK", "sck", "Horloge SPI"), ("CS", "cs", "Sélection SPI"), ("DC", "sortie", "Données / commande"),
+        ("RST", "sortie", "Réinitialisation"), ("BUSY", "entree", "Occupé (l'écran se rafraîchit)")],
+       logique=3.3, tolere=3.6,
+       detect={"CS": ["EPD_CS"], "DC": ["EPD_DC"], "RST": ["EPD_RST", "EPD_RESET"], "BUSY": ["EPD_BUSY", "BUSY"]},
+       objets=[r"\bGxEPD2_\d\w*\s*\(\s*(?P<CS>[^,()]+?)\s*,\s*(?P<DC>[^,()]+?)\s*,\s*(?P<RST>[^,()]+?)\s*,"
+               r"\s*(?P<BUSY>[^,()]+?)\s*\)"],
+       bibliotheque="GxEPD2",
+       conseils=["Certains modules (Waveshare à partir de la version 2.1) ont un adaptateur de niveau et "
+                 "acceptent 5 V : lis le dos du module avant de choisir le 5V.",
+                 "Sur une carte 5 V sans adaptateur sur le module, mets un adaptateur de niveau (ou des "
+                 "résistances de 1 kΩ en série) sur DIN, CLK, CS, DC et RST.",
+                 "Ne rafraîchis pas l'écran en continu : quelques fois par minute au plus, sinon l'image s'abîme "
+                 "(rémanence)."],
+       dangers=["Des signaux ou une alimentation de 5 V détruisent un module sans adaptateur de niveau."]),
     # ------------------------------------------------------------------ Moteurs et puissance
     _f("sg90", "Servo SG90", "Servomoteur SG90 (9 g)", "Moteurs et puissance",
        ["servo", "servomoteur", "sg90", "micro servo", "mg90s"],
@@ -602,6 +622,44 @@ CATALOGUE = [
        dangers=["5 V sur 3V3 détruit le module.",
                 "La broche 3,3 V d'un Uno (50 mA environ) ne peut pas l'alimenter : elle chauffe et le module "
                 "redémarre sans cesse."]),
+    _f("nrf24", "nRF24L01", "Module radio nRF24L01 (2,4 GHz, antenne imprimée)", "Communication",
+       ["nrf24", "nrf24l01", "nrf", "rf24", "radio 2.4", "2,4 ghz", "radio"],
+       "Radio 2,4 GHz à courte portée (environ 50 m) entre deux cartes, en SPI. Alimentation 3,3 V uniquement "
+       "(ses entrées de signal supportent 5 V).",
+       (1.9, 3.6), 14,
+       [("GND", "masse", "Masse"), ("VCC", "alim", "Alimentation 3,3 V"), ("CE", "sortie", "Active l'émission ou la "
+        "réception"), ("CSN", "cs", "Sélection SPI"), ("SCK", "sck", "Horloge SPI"), ("MOSI", "mosi", "MOSI"),
+        ("MISO", "miso", "MISO"), ("IRQ", "entree", "Interruption (facultative)", {"option": True})],
+       logique=3.3, tolere=5.25, condensateur="10 µF",
+       detect={"CE": ["CE_PIN", "RF_CE", "NRF_CE", "RADIO_CE"], "CSN": ["CSN_PIN", "CS_PIN", "RF_CSN", "NRF_CSN",
+                                                                         "RADIO_CSN"], "IRQ": ["IRQ_PIN", "NRF_IRQ"]},
+       objets=[r"\bRF24\s+\w+\s*\(\s*(?P<CE>[^,()]+?)\s*,\s*(?P<CSN>[^,()]+?)\s*[,)]"],
+       bibliotheque="RF24",
+       conseils=["Soude ou pique un condensateur de 10 µF (ou plus) entre VCC et GND, au plus près du module : "
+                 "sans lui, la radio perd des messages ou ne démarre pas.",
+                 "MISO du module sort en 3,3 V : une carte 5 V le lit correctement."],
+       dangers=["5 V sur VCC détruit le module : branche-le sur le 3,3 V."]),
+    _f("nrf24_pa", "nRF24L01 PA/LNA", "Module radio nRF24L01+ PA/LNA (antenne externe, longue portée)",
+       "Communication",
+       ["nrf24 pa", "nrf24l01 pa lna", "pa lna", "nrf24 antenne", "nrf24 longue portee", "e01-ml01dp5"],
+       "Version amplifiée du nRF24L01 (jusqu'à 1 km) avec antenne externe. Alimentation 3,3 V uniquement, "
+       "pics de courant importants en émission.",
+       (3.0, 3.6), 115,
+       [("GND", "masse", "Masse"), ("VCC", "alim", "Alimentation 3,3 V"), ("CE", "sortie", "Active l'émission ou la "
+        "réception"), ("CSN", "cs", "Sélection SPI"), ("SCK", "sck", "Horloge SPI"), ("MOSI", "mosi", "MOSI"),
+        ("MISO", "miso", "MISO"), ("IRQ", "entree", "Interruption (facultative)", {"option": True})],
+       logique=3.3, tolere=5.25, condensateur="10 µF",
+       detect={"CE": ["CE_PIN", "RF_CE", "NRF_CE", "RADIO_CE"], "CSN": ["CSN_PIN", "CS_PIN", "RF_CSN", "NRF_CSN",
+                                                                         "RADIO_CSN"], "IRQ": ["IRQ_PIN", "NRF_IRQ"]},
+       objets=[r"\bRF24\s+\w+\s*\(\s*(?P<CE>[^,()]+?)\s*,\s*(?P<CSN>[^,()]+?)\s*[,)]"],
+       bibliotheque="RF24",
+       conseils=["Pics de plus de 100 mA en émission : la broche 3,3 V d'un Uno ou d'un Nano (50 mA environ) ne "
+                 "suffit pas. Prends un régulateur 3,3 V séparé (AMS1117 ou adaptateur nRF24 à régulateur), masse "
+                 "commune.",
+                 "Condensateur de 10 µF (ou 100 µF) entre VCC et GND, au plus près du module.",
+                 "Pour les essais sur un bureau, règle la puissance au minimum : radio.setPALevel(RF24_PA_MIN)."],
+       dangers=["5 V sur VCC détruit le module.",
+                "N'émets jamais sans l'antenne vissée : l'amplificateur peut griller."]),
     _f("hc05", "HC-05", "Module Bluetooth HC-05 / HC-06", "Communication",
        ["bluetooth", "hc-06", "hc06", "hc 05", "serie sans fil"],
        "Liaison série sans fil avec un téléphone ou un PC (Bluetooth classique, pas BLE).",

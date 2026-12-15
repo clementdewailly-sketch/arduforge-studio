@@ -359,18 +359,27 @@ def _sans_condition(corps: str, pos: int) -> bool:
     return True
 
 
+_FONCTION = re.compile(r"\b[A-Za-z_][\w:<>]*[\s*&]+([A-Za-z_]\w*)\s*\([^;{}()]*\)\s*(?:const\s*)?\{")
+_PAS_FONCTIONS = {"if", "for", "while", "switch", "catch", "return", "loop", "setup", "else", "do"}
+
+
 def _usure_memoire(textes: dict[str, str], c, alerter):
-    """Écriture en EEPROM ou en flash à chaque tour de loop() : la mémoire s'use pour toujours."""
+    """Écriture en EEPROM ou en flash à chaque tour de loop() : la mémoire s'use pour toujours.
+
+    Les écritures faites dans une fonction appelée sans condition depuis loop() sont aussi repérées (un niveau).
+    """
     tout = "\n".join(textes.values())
     # ESP : EEPROM émulée en RAM, écrite en flash par commit() (carte inconnue : d'après le code)
     esp = bool(c.get("gpio")) if c else bool(re.search(r"\bEEPROM\s*\.\s*(?:commit|begin\s*\(\s*\w)", tout))
     prefs = set(re.findall(r"\bPreferences\s+([A-Za-z_]\w*)\s*;", tout))
+    fonctions = {}  # nom -> (fichier, texte, position de l'accolade, corps)
     for f, t in textes.items():
-        m = _LOOP.search(t)
-        if not m:
-            continue
-        debut = m.end() - 1
-        corps = t[debut:_fin_bloc(t, debut)]
+        for m in _FONCTION.finditer(t):
+            if m.group(1) not in _PAS_FONCTIONS and m.group(1) not in fonctions:
+                debut = m.end() - 1
+                fonctions[m.group(1)] = (f, t, debut, t[debut:_fin_bloc(t, debut)])
+
+    def examiner(f, t, debut, corps, appel=""):
         for e in _ECRITURES.finditer(corps):
             fn = e.group(1)
             if e.group(2) and e.group(2) not in prefs:
@@ -378,24 +387,43 @@ def _usure_memoire(textes: dict[str, str], c, alerter):
             if not _sans_condition(corps, e.start()):
                 continue
             ligne = t.count("\n", 0, debut + e.start()) + 1
+            ou = appel or "à chaque tour de loop()"
             if fn == "write" and not esp:
-                alerter(f, ligne, "EEPROM.write() à chaque tour de loop() : chaque case de l'EEPROM supporte environ "
+                alerter(f, ligne, f"EEPROM.write() {ou} : chaque case de l'EEPROM supporte environ "
                                   "100 000 écritures, et write() la réécrit même si la valeur n'a pas changé. Elle "
                                   "peut être usée pour toujours en quelques minutes. Écris seulement quand c'est "
                                   "utile (dans un if), et préfère EEPROM.update() ou EEPROM.put(), qui n'écrivent "
                                   "que les octets modifiés.", grave=True, cle=("usure", f, ligne))
             elif fn in ("update", "put") and not esp:
-                alerter(f, ligne, f"EEPROM.{fn}() à chaque tour de loop() : chaque fois que la valeur change (mesure, "
+                alerter(f, ligne, f"EEPROM.{fn}() {ou} : chaque fois que la valeur change (mesure, "
                                   "compteur…), une case de l'EEPROM s'use (environ 100 000 écritures). Enregistre "
                                   "seulement de temps en temps ou quand c'est nécessaire (dans un if).",
                         cle=("usure", f, ligne))
             elif fn == "commit" or e.group(3):
                 quoi = "EEPROM.commit()" if fn == "commit" else f"{e.group(2)}.{e.group(3)}()"
-                alerter(f, ligne, f"{quoi} à chaque tour de loop() : chaque enregistrement qui change la valeur "
+                alerter(f, ligne, f"{quoi} {ou} : chaque enregistrement qui change la valeur "
                                   "efface et réécrit la mémoire flash, qui ne supporte qu'environ 10 000 à 100 000 "
                                   "effacements. Enregistre seulement quand c'est nécessaire (dans un if), par exemple "
                                   "quand la valeur a changé et au plus toutes les quelques minutes.",
                         cle=("usure", f, ligne))
+
+    for f, t in textes.items():
+        m = _LOOP.search(t)
+        if not m:
+            continue
+        debut = m.end() - 1
+        corps = t[debut:_fin_bloc(t, debut)]
+        examiner(f, t, debut, corps)
+        vues = set()
+        for a in re.finditer(r"(?<![\w.>:])([A-Za-z_]\w*)\s*\(", corps):
+            nom = a.group(1)
+            if nom not in fonctions or nom in vues or not _sans_condition(corps, a.start()):
+                continue
+            vues.add(nom)
+            ligne_appel = t.count("\n", 0, debut + a.start()) + 1
+            fa, ta, da, ca = fonctions[nom]
+            lieu = f"ligne {ligne_appel}" + ("" if fa == f else f" de {Path(f).name}")
+            examiner(fa, ta, da, ca, f"dans {nom}(), appelée à chaque tour de loop() ({lieu})")
 
 
 def _minuteries(c, tout: str, appels: list, alerter):

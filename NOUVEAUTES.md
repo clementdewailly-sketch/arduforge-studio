@@ -1,3 +1,25 @@
+## Nouveautés de la 1.20.0
+
+- **Radio nRF24L01 et écran e-paper dans le catalogue** :
+  - nRF24L01 et sa version amplifiée PA/LNA (antenne externe) : branchés sur le 5V, ils s'affichent en rouge (au-delà
+    de 3,6 V, le module est détruit). Les pics de plus de 100 mA de la version PA/LNA sur le 3,3 V d'un Uno ou d'un
+    Nano sont signalés. Le condensateur de 10 µF à poser contre le module est rappelé et ajouté à la liste du
+    matériel. Broches CE et CSN retrouvées dans `RF24 radio(7, 8);` ;
+  - écran e-paper SPI (GxEPD2, 1,54 à 2,9") : ses signaux 3,3 V sont contrôlés sur les cartes 5 V, et ses broches
+    sont retrouvées dans la déclaration de l'écran.
+- **Usure de la mémoire repérée aussi dans tes fonctions** : une écriture en EEPROM (ou un enregistrement en flash
+  sur ESP) faite dans une fonction que loop() appelle à chaque tour, par exemple `enregistrer();`, est maintenant
+  signalée comme si elle était dans loop(). L'alerte indique la ligne de l'écriture et celle de l'appel. Un appel
+  placé dans un if n'est pas signalé.
+- **Marques de modification dans la marge** : un fin trait coloré à côté des numéros de ligne montre ce qui a changé
+  depuis le dernier enregistrement : vert pour une ligne ajoutée, couleur d'accent pour une ligne modifiée, petit
+  triangle rouge là où des lignes ont été supprimées. Les marques s'effacent en fondu quand tu enregistres, et
+  disparaissent d'elles-mêmes si tu reviens au texte d'origine.
+- **Panneau Circuit propre à toutes les largeurs** : il ne déborde plus quand on le rétrécit (il tient dès 300 px
+  environ). Les listes de broches abrègent leur texte avec « … » (le texte complet apparaît en infobulle), et les
+  lignes « Charge / Diode posée », « Carte alimentée par », « Alim externe » et « Conseils / Bibliothèque » passent
+  en colonne quand la place manque. Un nom de composant trop long montre son début.
+
 ## Nouveautés de la 1.19.0
 
 - **Usure de la mémoire signalée** : à chaque vérification, l'appli repère les écritures faites à chaque tour de

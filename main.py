@@ -94,6 +94,18 @@ def auto_test(app):
     from forge import editor  # accolade correspondante, hors commentaires et chaînes
     if editor.paire_appariee(editor.masque_code('f("}") { x; } // }'), 7) != (7, 12):
         sys.exit(19)
+    circ9 = {"version": 1, "composants": []}  # nRF24L01 sur le 5V : détruit ; condensateur dans le matériel
+    circuit.ajouter(circ9, composants.PAR_ID["nrf24"])["liaisons"]["VCC"] = "5V"
+    lec9 = circuit.lire_code({"a.ino": "RF24 radio(7, 8);"}, circ9, cc3)
+    if not any(r.niveau == "grave" and "VCC" in r.texte for r in circuit.verifier(circ9, lec9, cc3)) or \
+            not any(a == "Condensateur 10 µF" for _, a, _ in circuit.materiel(circ9, lec9, cc3)):
+        sys.exit(20)
+    if not any(a.grave and "enregistrer()" in a.texte for a in broches.analyser(  # écriture dans une fonction
+            {"a.ino": "void enregistrer() { EEPROM.write(0, 1); }\nvoid loop() {\n  enregistrer();\n}"},
+            "arduino:avr:uno")):
+        sys.exit(21)
+    if editor.lignes_modifiees(["a", "b", "c"], ["a", "B", "c", "d"]) != ({1: "modif", 3: "ajout"}, set()):
+        sys.exit(22)  # marques de modification dans la marge
     # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
     srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
     cli = session.ClientSession(app)

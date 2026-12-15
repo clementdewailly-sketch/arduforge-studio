@@ -434,6 +434,9 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
                 x[1].append((nom, uid))
         rail = next((li[b["nom"]] for b in f["broches"] if b["role"] == "alim" and li.get(b["nom"])), None)
         v_comp = tension_rail(rail, circuit) if rail else None
+        if f.get("condensateur") and rail:
+            res.append(Remarque("info", f"{nom} : pose un condensateur de {f['condensateur']} entre VCC et GND, au "
+                                        "plus près du module (pics de courant en émission).", uid))
         for b in f["broches"]:
             cible, role, bn = li.get(b["nom"]), b["role"], b["nom"]
             if role in ("alim", "alim_ext") and cible in RAILS:
@@ -786,6 +789,7 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
     resistances: dict[str, list] = {}  # valeur -> [quantité, usages]
     fils, externe = 0, None
     diodes = []
+    condos: dict[str, list] = {}       # valeur -> composants
     for comp in circuit["composants"]:
         f = fiche_de(comp)
         li = liaisons(comp, lecture, cc)
@@ -805,6 +809,8 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
                 r[1].append(f"{comp['nom']} ({b['nom']}, en série)")
         if f.get("commande_charge") and charge_de(comp, lecture, cc) == "bobine":
             diodes.append(comp["nom"])
+        if f.get("condensateur"):
+            condos.setdefault(f["condensateur"], []).append(comp["nom"])
         for genre, nom_b, val in f.get("tirages", []):
             if li.get(nom_b) is not None:
                 r = resistances.setdefault(val, [0, []])
@@ -817,6 +823,9 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
     if diodes:
         res.append((len(diodes), "Diode 1N4007", "roue libre, en parallèle sur la charge (bande vers le +) : "
                                                  + ", ".join(diodes)))
+    for val, qui in condos.items():
+        res.append((len(qui), f"Condensateur {val}", "entre VCC et GND, au plus près du module (+ vers VCC) : "
+                                                     + ", ".join(qui)))
     mode = mode_alim(circuit)
     if mode == "ext":
         externe = externe or True
