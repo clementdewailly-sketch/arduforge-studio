@@ -1055,6 +1055,126 @@ class Toast(QLabel):
 
 
 # --------------------------------------------------------------------------
+# Bande de progression (compilation, téléversement)
+# --------------------------------------------------------------------------
+class BandeProgression(QWidget):
+    """Fine bande lumineuse aux couleurs du thème, sous la barre d'outils, pendant une opération sur la carte.
+
+    Sans pourcentage connu, une comète la parcourt ; avec un pourcentage, elle se remplit en douceur, avec un
+    reflet qui glisse dessus. À la fin, elle se remplit (succès) ou passe au rouge (échec), puis s'efface.
+    """
+    HAUTEUR = 3
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+        self.accent, self.erreur = QColor("#e8874c"), QColor("#f2706b")
+        self.valeur: float | None = None  # None : avancement inconnu
+        self.affiche = 0.0                # valeur dessinée, qui rejoint valeur en douceur
+        self.opacite = 0.0
+        self.etat = "cours"               # "cours", "ok" ou "echec"
+        self.chrono = QElapsedTimer()
+        self._fin: int | None = None      # instant de la fin (ms)
+        self._dernier = 0
+
+    def definir_couleurs(self, accent: str, erreur: str):
+        self.accent, self.erreur = QColor(accent), QColor(erreur)
+        self.update()
+
+    def demarrer(self):
+        """Nouvelle étape à l'avancement inconnu (la bande reste affichée si elle l'était déjà)."""
+        if not self.isVisible() or self._fin is not None:
+            self.opacite = 0.0 if actives() else 1.0
+            self.chrono.start()
+            self._dernier = 0
+        self.valeur, self.affiche, self.etat, self._fin = None, 0.0, "cours", None
+        self.show()
+        self.raise_()
+        if actives():
+            horloge().ajouter(self)
+        self.update()
+
+    def avancer(self, fraction: float):
+        self.valeur = max(self.valeur or 0.0, min(1.0, fraction))
+        if not actives():
+            self.affiche = self.valeur
+            self.update()
+
+    def terminer(self, ok: bool):
+        if not self.isVisible() or self._fin is not None:
+            return
+        self.etat = "ok" if ok else "echec"
+        if ok:
+            self.valeur = 1.0
+        self._fin = self.chrono.elapsed()
+        if not actives():
+            self.affiche = 1.0
+            self.update()
+            QTimer.singleShot(500, lambda: self._fin is not None and self.hide())
+
+    def _avancer(self):
+        t = self.chrono.elapsed()
+        dt, self._dernier = max(0, t - self._dernier), t
+        if self._fin is None:
+            self.opacite = min(1.0, t / 220)
+        else:
+            ecoule = t - self._fin
+            self.opacite = 1.0 if ecoule < 450 else max(0.0, 1.0 - (ecoule - 450) / 500)
+            if self.opacite <= 0.0:
+                horloge().retirer(self)
+                self.hide()
+                return
+        if self.valeur is not None:  # rattrapage doux, indépendant de la fréquence de l'écran
+            self.affiche += (self.valeur - self.affiche) * (1.0 - math.exp(-dt / 110))
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setOpacity(self.opacite)
+        w, h = self.width(), self.height()
+        couleur = QColor(self.erreur if self.etat == "echec" else self.accent)
+        rail = QColor(couleur)
+        rail.setAlphaF(0.16)
+        p.fillRect(QRectF(0, 0, w, h), rail)
+        clair = QColor(couleur).lighter(145)
+        t = self.chrono.elapsed() / 1000 if actives() else 0.0
+        if self.valeur is None and self.etat == "cours":  # comète
+            long = w * 0.28
+            x = ((t / 1.5) % 1.0) * (w + long) - long if actives() else (w - long) / 2
+            g = QLinearGradient(x, 0, x + long, 0)
+            transparent = QColor(couleur)
+            transparent.setAlphaF(0.0)
+            g.setColorAt(0.0, transparent)
+            g.setColorAt(0.7, couleur)
+            g.setColorAt(0.95, clair)
+            g.setColorAt(1.0, transparent)
+            p.fillRect(QRectF(x, 0, long, h), g)
+            return
+        plein = w * (1.0 if self.etat == "echec" else self.affiche)
+        g = QLinearGradient(0, 0, max(1.0, plein), 0)
+        g.setColorAt(0.0, QColor(couleur).darker(115))
+        g.setColorAt(1.0, clair)
+        p.fillRect(QRectF(0, 0, plein, h), g)
+        if actives() and self.etat == "cours" and plein > 24:  # reflet qui glisse sur la partie remplie
+            x = ((t / 1.2) % 1.0) * plein
+            reflet = QLinearGradient(x - 30, 0, x + 30, 0)
+            blanc = QColor(255, 255, 255, 0)
+            reflet.setColorAt(0.0, blanc)
+            reflet.setColorAt(0.5, QColor(255, 255, 255, 110))
+            reflet.setColorAt(1.0, blanc)
+            p.fillRect(QRectF(max(0.0, x - 30), 0, min(60.0, plein - max(0.0, x - 30)), h), reflet)
+        if self.etat == "cours" and 0 < plein < w:  # tête lumineuse
+            halo = QRadialGradient(QPointF(plein, h / 2), 10)
+            halo.setColorAt(0.0, clair)
+            fin = QColor(clair)
+            fin.setAlphaF(0.0)
+            halo.setColorAt(1.0, fin)
+            p.fillRect(QRectF(plein - 10, 0, 20, h), halo)
+
+
+# --------------------------------------------------------------------------
 # Infobulles des boutons et menus : titre net, raccourci mis en valeur, détails en retrait
 # --------------------------------------------------------------------------
 _RACCOURCI = re.compile(r"\s*\(((?:Ctrl|Maj|Shift|Alt|Échap|Suppr|Entrée|F\d{1,2})[^()]*)\)")

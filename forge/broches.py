@@ -330,7 +330,90 @@ def analyser(fichiers: dict[str, str], fqbn: str = "", racine: Path | None = Non
     _minuteries(c, tout, appels, alerter)
     _interruptions(textes, c, numero, alerter)
     _usure_memoire(textes, c, alerter)
+    _reference_analogique(textes, c, alerter)
     return alertes
+
+
+# ---------------------------------------------------------------------------- référence analogique (AREF)
+_REF = re.compile(r"\banalogReference\s*\(\s*([A-Za-z_]\w*)\s*\)")
+_SETUP = re.compile(r"\bvoid\s+setup\s*\(\s*(?:void)?\s*\)\s*\{")
+_REFS_AVR = {"Uno": {"DEFAULT", "INTERNAL", "EXTERNAL"}, "Mega": {"DEFAULT", "INTERNAL1V1", "INTERNAL2V56", "EXTERNAL"}}
+
+
+def _reference_analogique(textes: dict[str, str], c, alerter):
+    """analogReference() : EXTERNAL choisie trop tard ou mélangée avec une autre référence = court-circuit interne.
+
+    Avec une tension sur AREF, la référence par défaut relie AREF au 5V à l'intérieur de la puce : le premier
+    analogRead() fait avant analogReference(EXTERNAL) peut la détruire.
+    """
+    refs = []  # (fichier, texte, position, constante)
+    for f, t in textes.items():
+        refs += [(f, t, m.start(), m.group(1)) for m in _REF.finditer(t)]
+    if not refs:
+        return
+
+    def ligne(t, pos):
+        return t.count("\n", 0, pos) + 1
+
+    if c and c.get("gpio"):
+        f, t, pos, _ = refs[0]
+        alerter(f, ligne(t, pos), f"analogReference() n'existe pas sur l'{c['nom']} : la compilation échouera. "
+                                  "Sur ESP32, règle la plage de mesure avec analogSetAttenuation() ; ne dépasse "
+                                  "jamais 3,3 V sur une entrée analogique.", cle="ref_esp")
+        return
+    if c and c.get("avr"):
+        valides = _REFS_AVR["Mega" if c["nom"].startswith("Mega") else "Uno"]
+        for f, t, pos, nom in refs:
+            if nom not in valides and re.fullmatch(r"DEFAULT|EXTERNAL|INTERNAL\w*", nom):
+                alerter(f, ligne(t, pos), f"analogReference({nom}) n'existe pas sur la {c['nom']} "
+                                          f"(possibles : {', '.join(sorted(valides))}). La compilation échouera.",
+                        cle=("ref_nom", nom))
+    externes = [r for r in refs if r[3] == "EXTERNAL"]
+    if not externes:
+        return
+    f, t, pos, _ = externes[0]
+    autres = sorted({r[3] for r in refs if r[3] != "EXTERNAL"})
+    if autres:
+        fa, ta, pa, _ = next(r for r in refs if r[3] != "EXTERNAL")
+        alerter(fa, ligne(ta, pa), f"analogReference({autres[0]}) alors que le code choisit aussi EXTERNAL : si une "
+                                   "tension arrive sur la broche AREF, toute autre référence la relie au 5V (ou à "
+                                   "la référence interne) à l'intérieur de la puce. C'est un court-circuit qui peut "
+                                   "détruire le convertisseur analogique. Garde EXTERNAL tout le temps, ou débranche "
+                                   "AREF.", grave=True, cle="ref_melange")
+        return
+    # EXTERNAL doit être choisie avant le premier analogRead() (ordre d'exécution : setup() puis loop())
+    lire = re.compile(r"\banalogRead\s*\(")
+
+    def corps_de(motif):
+        for fc, tc in textes.items():
+            if (m := motif.search(tc)):
+                return fc, tc, m.end() - 1, _fin_bloc(tc, m.end() - 1)
+        return None
+
+    def ref_dans(bloc):
+        return bloc and next((r[2] for r in externes if r[0] == bloc[0] and bloc[2] <= r[2] < bloc[3]), None)
+
+    setup, loop = corps_de(_SETUP), corps_de(_LOOP)
+    tot, lecture = None, None
+    if (ref := ref_dans(setup)) is not None:  # lecture dans setup() avant le choix d'EXTERNAL
+        lecture, bloc = lire.search(setup[1], setup[2], ref), setup
+    elif (ref := ref_dans(loop)) is not None:  # EXTERNAL choisie seulement dans loop() : setup() a pu lire avant
+        lecture, bloc = (lire.search(setup[1], setup[2], setup[3]), setup) if setup else (None, None)
+        if not lecture:
+            lecture, bloc = lire.search(loop[1], loop[2], ref), loop
+    if lecture:  # sinon : EXTERNAL choisie dans une autre fonction, l'ordre n'est pas jugé
+        tot = (bloc[0], bloc[1], lecture.start())
+    if tot:
+        alerter(tot[0], ligne(tot[1], tot[2]),
+                "analogRead() est appelé avant analogReference(EXTERNAL) : jusque-là, la broche AREF est reliée au "
+                "5V à l'intérieur de la puce. Si une tension arrive déjà sur AREF, c'est un court-circuit qui peut "
+                "détruire le convertisseur analogique. Appelle analogReference(EXTERNAL) en tout premier dans "
+                "setup().", grave=True, cle="ref_tard")
+    else:
+        alerter(f, ligne(t, pos), "analogReference(EXTERNAL) : la tension sur AREF doit rester entre 0 V et la "
+                                  "tension de la carte (5 V sur Uno, 3,3 V sur Pro Mini 3,3 V), et ne jamais dépasser "
+                                  "celle des entrées mesurées. Une résistance de 5 kΩ en série avec AREF protège la "
+                                  "puce en cas d'erreur de référence.", cle="ref_rappel")
 
 
 # ---------------------------------------------------------------------------- usure de l'EEPROM / de la flash

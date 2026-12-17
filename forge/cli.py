@@ -182,6 +182,49 @@ class ArduinoCli(QObject):
         self.lancer(["lib", "install", nom], fin, delai_ms=self.DELAIS["lib"])
 
 
+_POURCENT = re.compile(r"(\d{1,3})\s?%")
+
+
+class Avancement:
+    """Étape et pourcentage d'un téléversement, lus au fil de la sortie (avrdude, esptool, bossac).
+
+    avrdude dessine 50 « # » par barre (Writing puis Reading = vérification) ; esptool écrit « (45 %) ».
+    """
+
+    def __init__(self):
+        self.etape, self.fraction = "Envoi", None
+        self._barre, self._dieses = "", 0
+
+    def lire(self, texte: str):
+        for m in re.finditer(r"Writing\s*\||Reading\s*\||Erasing|Writing at 0x|Hash of data verified|"
+                             r"Verify|#+|\d{1,3}\s?%", texte):
+            x = m.group()
+            if x.startswith("Writing") and x.endswith("|"):
+                self.etape, self._barre, self._dieses, self.fraction = "Écriture", "w", 0, 0.0
+            elif x.startswith("Reading"):
+                if self.etape == "Écriture":
+                    self.etape, self._barre, self._dieses = "Vérification", "r", 0
+                else:
+                    self._barre = ""  # lecture de la signature avant l'écriture
+            elif x == "Erasing":
+                self.etape = "Effacement"
+            elif x == "Writing at 0x":
+                self.etape = "Écriture"
+            elif x.startswith(("Hash", "Verify")):
+                self.etape = "Vérification"
+            elif x.startswith("#"):
+                if self._barre == "w":
+                    self._dieses += len(x)
+                    self.fraction = min(1.0, self._dieses / 50)
+            elif self.etape == "Écriture":
+                self.fraction = min(1.0, int(_POURCENT.match(x).group(1)) / 100)
+
+    def texte(self) -> str:
+        if self.etape == "Écriture" and self.fraction is not None:
+            return f"Téléversement · écriture {round(self.fraction * 100)} %"
+        return f"Téléversement · {self.etape.lower()}…"
+
+
 def memoire(sortie: str) -> dict:
     """Occupation mémoire lue dans la sortie de compilation (anglais ou français).
 

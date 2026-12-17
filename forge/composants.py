@@ -34,13 +34,14 @@ ROLES = {
     "tx": "TX du module → RX de la carte",
     "rx": "RX du module ← TX de la carte",
     "libre": "Non reliée à la carte",
+    "source": "Sortie d'alimentation",
 }
 SIGNAUX = {"sortie", "pwm", "entree", "analogique", "donnee", "cs", "tx", "rx"}  # une broche de la carte à choisir
 BUS = {"sda", "scl", "mosi", "miso", "sck"}                                       # broches fixes de la carte
 VERS_CARTE = {"entree", "analogique", "donnee", "sda", "scl", "miso", "tx"}       # signaux envoyés à la carte
 VERS_COMPOSANT = {"sortie", "pwm", "donnee", "sda", "scl", "mosi", "sck", "cs", "rx"}
 CATEGORIES = ["Sorties", "Entrées", "Capteurs", "Écrans et affichage", "Moteurs et puissance", "Communication",
-              "Stockage et horloge"]
+              "Stockage et horloge", "Alimentation"]
 
 _TIRAGE_DATA = [("alim", "DATA", "10 kΩ")]
 
@@ -721,6 +722,105 @@ CATALOGUE = [
        conseils=["Adresse 0x68, comme le MPU-6050 : passe ce dernier en 0x69 (AD0 à VCC) si tu as les deux."],
        dangers=["Le module ZS-042 recharge sa pile : avec une pile CR2032 (non rechargeable), retire la "
                 "résistance ou la diode de charge, ou mets une LIR2032, sinon la pile peut gonfler."]),
+
+    # ------------------------------------------------------------------ Alimentation (sources : sortie_v en V)
+    _f("lipo", "Accu LiPo", "Accu lithium-polymère 1S (3,7 V)", "Alimentation",
+       ["lipo", "li-po", "batterie lipo", "accu lipo", "batterie 3.7v", "batterie 3,7 v", "li-ion", "lithium"],
+       "Batterie rechargeable plate : 4,2 V chargée, 3,7 V en moyenne, vide vers 3,0 V.",
+       None, 0,
+       [("+", "source", "Pôle + (fil rouge)"), ("−", "masse", "Pôle − (fil noir)")],
+       sortie_v=(3.0, 4.2),
+       conseils=["Recharge-la avec un module de charge lithium (TP4056), jamais avec une alimentation de labo "
+                 "ou un chargeur pour piles.",
+                 "Pour une carte 5 V, passe par un élévateur MT3608 réglé sur 5 V ; pour un ESP32, par un "
+                 "régulateur 3,3 V à faible chute (HT7333, MCP1700)."],
+       dangers=["Un court-circuit entre + et − peut la faire gonfler ou prendre feu : isole les fils dénudés.",
+                "Ne la vide pas sous 3,0 V et ne la charge pas au-delà de 4,2 V. Jette-la si elle gonfle.",
+                "4,2 V sur la broche 3,3 V d'un ESP détruit la puce."]),
+    _f("accu_18650", "Accu 18650", "Accu lithium-ion 18650 (3,7 V)", "Alimentation",
+       ["18650", "accu 18650", "pile 18650", "batterie 18650", "li-ion 18650"],
+       "Accu cylindrique lithium-ion : 4,2 V chargé, 3,0 V vide, courant élevé.",
+       None, 0,
+       [("+", "source", "Pôle + (côté bouton)"), ("−", "masse", "Pôle − (côté plat)")],
+       sortie_v=(3.0, 4.2),
+       conseils=["Prends un accu « protégé » (circuit de protection dans l'emballage) ou un module de charge "
+                 "avec protection DW01.",
+                 "Utilise un support à ressort : ne soude jamais directement sur un accu."],
+       dangers=["Un 18650 peut fournir plus de 10 A en court-circuit : les fils fondent et l'accu peut "
+                "prendre feu. Isole tout.",
+                "4,2 V sur la broche 3,3 V d'un ESP détruit la puce."]),
+    _f("piles_aa", "4 piles AA", "Boîtier de 4 piles AA (6 V)", "Alimentation",
+       ["piles", "pile aa", "4 piles", "boitier piles", "bloc piles", "piles aa", "6v"],
+       "Quatre piles alcalines en série : 6,4 V neuves, 6 V en moyenne, 4 V usées.",
+       None, 0,
+       [("+", "source", "Fil rouge (+)"), ("−", "masse", "Fil noir (−)")],
+       sortie_v=(4.0, 6.4),
+       conseils=["Idéal pour des servos (alimentation externe, masse commune avec la carte).",
+                 "Pour alimenter un Uno, branche-le sur Vin : 6 V, c'est juste sous les 7 V conseillés."],
+       dangers=["Jamais sur la broche 5V : 6,4 V de piles neuves dépassent ce qu'elle supporte (5,5 V)."]),
+    _f("pile_9v", "Pile 9 V", "Pile 9 V (6LR61) avec son clip", "Alimentation",
+       ["pile 9v", "9v", "pile 9 v", "6lr61", "clip 9v"],
+       "Pile rectangulaire : 9,6 V neuve, 7 V usée. Petite capacité.",
+       None, 0,
+       [("+", "source", "Fil rouge (+)"), ("−", "masse", "Fil noir (−)")],
+       sortie_v=(7.0, 9.6),
+       conseils=["Branche-la sur Vin ou le jack, jamais sur 5V ou 3,3 V.",
+                 "Elle se vide en quelques heures avec un servo ou un module Wi-Fi : préfère 6 piles AA ou un bloc "
+                 "secteur."],
+       dangers=["9 V sur la broche 5V ou 3,3 V détruit la carte."]),
+    _f("tp4056", "TP4056 (protégé)", "Module de charge lithium TP4056 avec protection (DW01, 6 broches)",
+       "Alimentation",
+       ["tp4056", "chargeur lipo", "module de charge", "chargeur 18650", "dw01", "charge batterie"],
+       "Recharge un accu LiPo ou 18650 par USB et le protège : coupure sous 2,5 V, surcharge, court-circuit.",
+       None, 0,
+       [("IN+", "libre", "Entrée 5 V (ou prise USB du module)"), ("B+", "libre", "+ de l'accu"),
+        ("OUT+", "source", "Sortie protégée vers le circuit"), ("OUT−", "masse", "Masse de la sortie")],
+       sortie_v=(2.5, 4.2),
+       conseils=["Le circuit se branche sur OUT+ / OUT−, l'accu sur B+ / B−.",
+                 "Courant de charge réglé à 1 A par la résistance RPROG (1,2 kΩ) : pour une petite LiPo (moins "
+                 "de 1000 mAh), remplace-la (3,3 kΩ ≈ 400 mA).",
+                 "Voyant rouge : en charge ; bleu ou vert : chargé."],
+       dangers=["Une seule cellule (3,7 V) à la fois : jamais deux accus en série sur ce module.",
+                "Le module chauffe à 1 A : ne le colle pas contre l'accu."]),
+    _f("tp4056_nu", "TP4056 (sans protection)", "Module de charge TP4056 sans protection (4 broches)",
+       "Alimentation",
+       ["tp4056 sans protection", "tp4056 nu", "tp4056 4 broches", "chargeur lipo simple"],
+       "Recharge un accu LiPo ou 18650 par USB, mais ne le protège pas contre la décharge profonde.",
+       None, 0,
+       [("IN+", "libre", "Entrée 5 V (ou prise USB du module)"), ("B+", "source", "+ de l'accu (et du circuit)"),
+        ("B−", "masse", "− de l'accu")],
+       sortie_v=(2.5, 4.2),
+       remarque=("attention", "TP4056 sans protection : rien ne coupe l'accu quand il est vide. Vidé sous 2,5 V, "
+                              "il s'abîme et peut gonfler ou chauffer à la recharge. Utilise un accu « protégé », "
+                              "ou la version à 6 broches avec la puce DW01 (sorties OUT+ / OUT−)."),
+       conseils=["Courant de charge réglé à 1 A par la résistance RPROG (1,2 kΩ) : trop pour une petite LiPo."],
+       dangers=["Aucune protection contre la décharge profonde ni le court-circuit de l'accu."]),
+    _f("mt3608", "Élévateur MT3608", "Convertisseur élévateur MT3608 (sortie réglable 5 à 28 V)", "Alimentation",
+       ["mt3608", "elevateur", "élévateur", "boost", "step up", "convertisseur elevateur", "survolteur"],
+       "Monte la tension d'un accu (3,7 V) à 5 V ou plus. La sortie se règle avec la petite vis du potentiomètre.",
+       None, 0,
+       [("VIN+", "libre", "Entrée + (accu, 2 à 24 V)"), ("VOUT+", "source", "Sortie + réglée"),
+        ("GND", "masse", "Masse commune (VIN− / VOUT−)")],
+       reglable=True,
+       conseils=["Règle la sortie au multimètre AVANT de brancher la carte : le module arrive souvent réglé bien "
+                 "au-dessus de 5 V.",
+                 "Plusieurs tours de vis sont parfois nécessaires avant que la tension bouge.",
+                 "2 A au plus en pointe ; en continu, reste vers 1 A."],
+       dangers=["La sortie est toujours plus haute que l'entrée : il ne peut pas baisser une tension.",
+                "Mal réglé, il peut sortir plus de 20 V et détruire tout ce qui est branché."]),
+    _f("lm2596", "Abaisseur LM2596", "Convertisseur abaisseur LM2596 (sortie réglable 1,25 à 35 V)", "Alimentation",
+       ["lm2596", "abaisseur", "buck", "step down", "convertisseur abaisseur", "regulateur reglable"],
+       "Baisse la tension d'un bloc 12 V ou d'une batterie à 5 V (ou autre), avec peu de pertes. La sortie se règle "
+       "avec la vis du potentiomètre bleu.",
+       None, 0,
+       [("IN+", "libre", "Entrée + (4,5 à 40 V)"), ("OUT+", "source", "Sortie + réglée"),
+        ("GND", "masse", "Masse commune (IN− / OUT−)")],
+       reglable=True,
+       conseils=["Règle la sortie au multimètre AVANT de brancher la carte : tant qu'il n'est pas réglé, il peut "
+                 "laisser passer presque toute la tension d'entrée.",
+                 "L'entrée doit dépasser la sortie d'au moins 1,5 V.",
+                 "3 A en pointe ; au-delà de 2 A en continu, ajoute un radiateur."],
+       dangers=["Ne l'inverse pas : l'entrée est marquée IN, la sortie OUT."]),
 ]
 
 PAR_ID = {f["id"]: f for f in CATALOGUE}

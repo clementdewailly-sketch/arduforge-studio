@@ -24,7 +24,8 @@ SUGGESTIONS = ["led", "bouton", "pot", "sg90", "hcsr04", "dht22", "oled", "relai
 # couleur de chaque catégorie : une couleur de la coloration du code, pour suivre le thème choisi
 COULEURS_CATEGORIES = {"Sorties": "nombre", "Entrées": "chaine", "Capteurs": "arduino",
                        "Écrans et affichage": "classe", "Moteurs et puissance": "constante",
-                       "Communication": "mot", "Stockage et horloge": "prepro"}
+                       "Communication": "mot", "Stockage et horloge": "prepro",
+                       "Alimentation": "succes"}
 
 
 def couleur_categorie(categorie: str, t: dict) -> QColor:
@@ -79,6 +80,11 @@ def icone_categorie(categorie: str, couleur: QColor, taille: int = 30) -> QPixma
         p.setBrush(Qt.BrushStyle.NoBrush)
         for r in (4.5, 8):
             p.drawArc(QRectF(15 - r, 12 - r, 2 * r, 2 * r), 35 * 16, 110 * 16)
+    elif categorie == "Alimentation":  # pile
+        p.drawRoundedRect(QRectF(7.5, 10, 14, 10), 2, 2)
+        p.setBrush(couleur)
+        p.drawRoundedRect(QRectF(21.5, 13, 2, 4), 0.8, 0.8)
+        p.drawRect(QRectF(9.5, 12, 4.5, 6))
     else:  # horloge (stockage et horloge, ou catégorie inconnue)
         p.drawEllipse(QPointF(15, 15), 7.5, 7.5)
         p.drawLine(QPointF(15, 15), QPointF(15, 10.5))
@@ -217,6 +223,11 @@ class CarteComposant(QFrame):
         if self.fiche.get("alim"):
             a, b = self.fiche["alim"]
             infos.append(f"Alimentation {C._v(a)} à {C._v(b)}")
+        if self.fiche.get("sortie_v"):
+            a, b = self.fiche["sortie_v"]
+            infos.append(f"Fournit {C._v(a)} à {C._v(b)}")
+        elif self.fiche.get("reglable"):
+            infos.append("Sortie réglable")
         if self.fiche.get("courant"):
             infos.append(f"≈ {self.fiche['courant']} mA")
         if self.fiche.get("i2c"):
@@ -262,6 +273,12 @@ class CarteComposant(QFrame):
             lc.addWidget(self.liste_charge, 1)
             lc.addWidget(self.c_diode)
             v.addWidget(lc)
+        if self.fiche.get("reglable"):  # convertisseur : sortie à régler au multimètre avant de brancher
+            self.c_regle = QCheckBox("Sortie réglée et mesurée au multimètre")
+            self.c_regle.setToolTip("Coche une fois la tension de sortie vérifiée, carte débranchée")
+            self.c_regle.setChecked(bool(comp.get("regle")))
+            self.c_regle.toggled.connect(self._regle_coche)
+            v.addWidget(self.c_regle)
 
         if self.fiche["dangers"]:
             dg = QLabel("<br>".join(f"⚠ {html.escape(x, quote=False)}" for x in self.fiche["dangers"]), wordWrap=True)
@@ -331,6 +348,10 @@ class CarteComposant(QFrame):
             self.comp["charge"] = v
         self.change.emit()
 
+    def _regle_coche(self, oui):
+        self.comp["regle"] = oui
+        self.change.emit()
+
     def _diode_cochee(self, oui):
         self.comp["diode"] = oui
         self.change.emit()
@@ -384,7 +405,7 @@ class CarteComposant(QFrame):
 
     @staticmethod
     def _choix(b, cc):
-        if b["role"] in ("alim", "alim_ext"):
+        if b["role"] in ("alim", "alim_ext", "source"):
             return [("5V", "5V"), ("3V3", "3,3 V"), ("EXT+", "Alimentation externe +"), ("", "Non reliée")]
         if b["role"] == "masse":
             return [("GND", "GND"), ("EXT-", "Alimentation externe −"), ("", "Non reliée")]

@@ -148,6 +148,7 @@ def charger(dossier) -> dict:
         if x.get("charge") not in ("bobine", "autre"):
             x.pop("charge", None)
         x["diode"] = x.get("diode") is True
+        x["regle"] = x.get("regle") is True
         comps.append(x)
     res = {"version": 1, "composants": comps}
     t = d.get("ext_tension") if isinstance(d, dict) else None
@@ -309,7 +310,7 @@ def tension_rail(cible, circuit: dict):
 
 
 def rail_auto(fiche: dict, b: dict, cc: dict) -> str:
-    if b["role"] == "alim_ext":
+    if b["role"] in ("alim_ext", "source"):
         return "EXT+"
     p = plage(fiche, b)
     ordre = ["3V3", "5V"] if cc["logique"] == 3.3 else ["5V", "3V3"]
@@ -331,7 +332,7 @@ def liaisons(comp: dict, lecture: Lecture, cc: dict) -> dict:
         if nom in comp["liaisons"]:
             v = comp["liaisons"][nom]
             res[nom] = v if v != "" else None
-        elif role in ("alim", "alim_ext"):
+        elif role in ("alim", "alim_ext", "source"):
             res[nom] = rail_auto(f, b, cc)
         elif role == "masse":
             res[nom] = "GND"
@@ -418,7 +419,7 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
     adresses: dict[int, list] = {}
     conso = {"5V": 0, "3V3": 0}
     par_broche: dict[int, list] = {}   # {broche: [mA, [(nom, uid)]]} : composants alimentés par la broche elle-même
-    externe = False
+    externe = source_ext = False  # source_ext : une batterie du circuit fournit l'alim externe
     for comp in circuit["composants"]:
         f, nom, uid = fiche_de(comp), comp["nom"], comp["uid"]
         li = liaisons(comp, lecture, cc)
@@ -434,6 +435,8 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
                 x[1].append((nom, uid))
         rail = next((li[b["nom"]] for b in f["broches"] if b["role"] == "alim" and li.get(b["nom"])), None)
         v_comp = tension_rail(rail, circuit) if rail else None
+        if f.get("remarque"):
+            res.append(Remarque(*f["remarque"], uid))
         if f.get("condensateur") and rail:
             res.append(Remarque("info", f"{nom} : pose un condensateur de {f['condensateur']} entre VCC et GND, au "
                                         "plus près du module (pics de courant en émission).", uid))
@@ -453,6 +456,10 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
                     conso[cible] += f.get("courant") or 0
             elif role in ("alim", "alim_ext") and cible is None:
                 res.append(Remarque("info", f"{nom} : {bn} n'est pas alimentée.", uid))
+            if role == "source":
+                externe |= cible == "EXT+"
+                source_ext |= cible == "EXT+" and bool(f.get("sortie_v"))
+                res += _source(f, comp, bn, cible, circuit, cc)
             if role == "masse" and cible is None:
                 res.append(Remarque("attention", f"{nom} : {bn} doit être reliée à la masse (GND).", uid))
             if role not in SIGNAUX | BUS:
@@ -571,7 +578,7 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
                                      f"en demandent {conso['3V3']} mA. Utilise un régulateur 3,3 V séparé."))
     res += _courant_broches(cc, par_broche)
     res += _alim_carte(circuit, cc, conso["5V"])
-    if externe and not circuit.get("ext_tension"):
+    if externe and not circuit.get("ext_tension") and not source_ext:
         res.append(Remarque("attention", "Alimentation externe : indique sa tension (champ « Alim externe » du "
                                          "panneau Circuit) pour que les composants branchés dessus soient "
                                          "contrôlés."))
@@ -592,6 +599,53 @@ def verifier(circuit: dict, lecture: Lecture, cc: dict) -> list[Remarque]:
             vus.add(r.texte)
             uniques.append(r)
     return sorted(uniques, key=lambda r: ordre[r.niveau])
+
+
+def _source(f: dict, comp: dict, bn: str, cible, circuit: dict, cc: dict) -> list[Remarque]:
+    """Batterie, module de charge ou convertisseur : sa tension convient-elle à l'endroit où il est branché ?"""
+    nom, uid = comp["nom"], comp["uid"]
+    if cible is None:
+        return [Remarque("info", f"{nom} : {bn} n'alimente rien pour l'instant. Choisis où elle va : alimentation "
+                                 "externe du circuit, 5V ou 3,3 V de la carte.", uid)]
+    if cible not in RAILS:
+        return []
+    v = tension_rail(cible, circuit)
+    if f.get("reglable"):
+        if comp.get("regle"):
+            return []
+        vers = "la carte" if cible in ("5V", "3V3") else "le circuit"
+        return [Remarque("attention", f"{nom} : sa sortie se règle à la vis. Mesure-la au multimètre et règle-la sur "
+                                      f"{_v(v) if v else 'la tension voulue'} AVANT de brancher {vers}, puis coche "
+                                      "« Sortie réglée ». Mal réglée, elle peut envoyer bien plus et détruire la "
+                                      "carte et les composants.", uid)]
+    if not f.get("sortie_v"):
+        return []
+    lo, hi = f["sortie_v"]
+    if cible == "3V3" and hi > 3.65:
+        return [Remarque("grave", f"{nom} : {bn} donne jusqu'à {_v(hi)} sur la broche 3,3 V de la carte, qui en "
+                                  "supporte 3,6 V au plus : la puce et les modules 3,3 V peuvent être détruits. Passe "
+                                  "par un régulateur 3,3 V à faible chute (HT7333, MCP1700).", uid)]
+    if cible == "5V" and hi > 5.55:
+        return [Remarque("grave", f"{nom} : {bn} donne jusqu'à {_v(hi)} sur la broche 5V, qui ne passe par aucun "
+                                  "régulateur (5,5 V au plus) : la carte et tout ce qui est branché sur le 5V peuvent "
+                                  "être détruits. Branche-la plutôt sur Vin (« Carte alimentée par » : alim "
+                                  "externe sur Vin).", uid)]
+    if cible == "5V" and lo < 4.45:
+        return [Remarque("attention", f"{nom} : {bn} donne {_v(lo)} à {_v(hi)}, trop peu pour la broche 5V (5 V "
+                                      "attendus) : la carte et les modules 5 V fonctionnent mal ou redémarrent. Passe "
+                                      "par un élévateur MT3608 réglé sur 5 V.", uid)]
+    if cible == "EXT+":
+        if v is None:
+            return [Remarque("attention", f"{nom} alimente le circuit : indique {_v(hi)} (sa tension la plus haute) dans "
+                                     "le champ « Alim externe » pour que tout soit contrôlé au pire.", uid)]
+        if v < lo - 0.05 or v > hi + 0.05:
+            return [Remarque("attention", f"Alim externe indiquée à {_v(v)}, mais {nom} fournit {_v(lo)} à "
+                                          f"{_v(hi)} : indique {_v(hi)} dans le champ « Alim externe » pour que les "
+                                          "contrôles soient justes.", uid)]
+        if v < hi - 0.05:
+            return [Remarque("info", f"{nom} : contrôles faits à {_v(v)}, mais chargée ou neuve elle donne "
+                                     f"{_v(hi)}. Indique {_v(hi)} pour contrôler au pire.", uid)]
+    return []
 
 
 def _courant_broches(cc: dict, par_broche: dict) -> list[Remarque]:
@@ -788,7 +842,7 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
     comps: dict[str, list] = {}       # nom de la fiche -> [quantité, détail]
     resistances: dict[str, list] = {}  # valeur -> [quantité, usages]
     fils, externe = 0, None
-    diodes = []
+    diodes, sources = [], []
     condos: dict[str, list] = {}       # valeur -> composants
     for comp in circuit["composants"]:
         f = fiche_de(comp)
@@ -800,7 +854,10 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
             if cible is None:
                 continue
             fils += 1
-            if cible == "EXT+":
+            if cible == "EXT+" and b["role"] == "source":
+                sources.append(comp["nom"])
+                externe = externe or True
+            elif cible == "EXT+":
                 p = plage(f, b)
                 externe = externe or p
             if b.get("serie") and isinstance(cible, int):
@@ -834,9 +891,12 @@ def materiel(circuit: dict, lecture: Lecture, cc: dict) -> list[tuple[int, str, 
         if circuit.get("ext_tension"):
             txt = f"{_v(circuit['ext_tension'])} (composants : {txt})" if isinstance(externe, (list, tuple)) \
                 else _v(circuit["ext_tension"])
-        res.append((1, "Alimentation externe", f"{txt} ; sa masse (−) reliée au GND de la carte"
-                                               + (f" ; alimente aussi la carte par {broche_alim(mode, cc)}"
-                                                  if mode == "ext" else "")))
+        alim_carte = f" ; alimente aussi la carte par {broche_alim(mode, cc)}" if mode == "ext" else ""
+        if sources:  # la batterie ou le convertisseur est déjà dans la liste
+            res.append((1, "Fil de masse commune", f"entre le − de {', '.join(sources)} et le GND de la carte"
+                                                   + alim_carte))
+        else:
+            res.append((1, "Alimentation externe", f"{txt} ; sa masse (−) reliée au GND de la carte" + alim_carte))
         fils += 1
     elif mode in ("vin", "5v"):
         v = tension_carte(circuit)

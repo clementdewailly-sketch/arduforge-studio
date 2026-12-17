@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDockWidget,
                                QPushButton, QToolBar, QVBoxLayout, QWidget)
 
 from . import NOM, __version__, animations, theme
-from . import broches, dialogs, polices, session
+from . import broches, dialogs, polices, secours, session
 from . import session_ui as SessionUI
 from .session import LiaisonEditeur
 from .session_ui import PanneauSession
@@ -24,7 +24,7 @@ from . import mise_a_jour as maj
 from . import bibliotheque as biblio
 from .accueil import Accueil
 from .assistant import DialogueDiff, PanneauAssistant
-from .cli import ArduinoCli, memoire, trouver_cli
+from .cli import ArduinoCli, Avancement, memoire, trouver_cli
 from .dialogs import (DialogueAjoutModule, DialogueApparence, DialogueIphone, DialogueModule, DialogueNom,
                       DialogueParametres,
                       DialogueTeleversement)
@@ -114,6 +114,8 @@ class FenetrePrincipale(QMainWindow):
         except (TypeError, ValueError):
             pass
         self.toast = animations.Toast(self)
+        self.bande = animations.BandeProgression(self)  # avancement de la compilation et du téléversement
+        self._etape = ""
         from . import editor
         editor.PAIRES_AUTO = str(self.r.value("paires_auto", True)).lower() != "false"
         editor.GUIDES = str(self.r.value("guides_indent", True)).lower() != "false"
@@ -131,6 +133,11 @@ class FenetrePrincipale(QMainWindow):
         self.minuteur_ports.start()
         QTimer.singleShot(300, self._demarrage)
         QTimer.singleShot(900, self._accueillir)
+        self._secours: dict[Path, str] = {}  # dernier texte copié pour chaque fichier modifié
+        self.minuteur_secours = QTimer(self, interval=30_000, timeout=self._sauver_secours)
+        self.minuteur_secours.start()
+        if "--auto-test" not in sys.argv:
+            QTimer.singleShot(1500, self._proposer_secours)
         maj.nettoyer_anciens()
         QTimer.singleShot(4000, lambda: self.verifier_maj(silencieux=True))
         if self.r.value("partage_auto", False, type=bool):
@@ -363,7 +370,7 @@ class FenetrePrincipale(QMainWindow):
         mb.removeAction(aide)
         mb.addAction(aide)
 
-        tb = self.addToolBar("Principale")
+        tb = self.barre = self.addToolBar("Principale")
         tb.setObjectName("barre")
         tb.setMovable(True)
         tb.addAction(self.a_accueil)
@@ -413,6 +420,8 @@ class FenetrePrincipale(QMainWindow):
                               str(self.r.value("ondes_clic", True)).lower() != "false")
         self.console.couleurs = t
         self.moniteur.definir_theme(t)
+        if hasattr(self, "bande"):
+            self.bande.definir_couleurs(t["accent"], t["erreur"])
         if hasattr(self, "panneau_circuit"):
             self.panneau_circuit.definir_theme(t)
         for i, ed in enumerate(self._editeurs()):
@@ -874,6 +883,8 @@ class FenetrePrincipale(QMainWindow):
         return res
 
     def _titre_onglet(self, ed, modifie):
+        if not modifie:  # enregistré (ou rechargé) : la copie de secours ne sert plus
+            self._oublier_secours(ed.chemin)
         i = self.onglets.indexOf(ed)
         if i >= 0:
             self.onglets.setTabText(i, ("● " if modifie else "") + ed.chemin.name)
@@ -928,8 +939,86 @@ class FenetrePrincipale(QMainWindow):
             if rep == QMessageBox.StandardButton.Save and not ed.enregistrer():
                 return False
         self.onglets.removeTab(i)
+        self._oublier_secours(ed.chemin)
         ed.deleteLater()
         return True
+
+    # --- copie de secours (plantage, coupure de courant) ------------------
+    def _sauver_secours(self):
+        """Toutes les 30 s : copie le texte des onglets modifiés hors du projet (rien n'est enregistré)."""
+        if self.cli_session:  # invité d'une session : les fichiers sont ceux de l'hôte
+            return
+        for ed in self._editeurs():
+            if not ed.est_modifie:
+                continue
+            texte = ed.toPlainText()
+            if self._secours.get(ed.chemin) == texte:
+                continue
+            try:
+                secours.ecrire(ed.chemin, texte)
+                self._secours[ed.chemin] = texte
+            except OSError:
+                pass
+
+    def _oublier_secours(self, chemin):
+        """Seules les copies faites (ou reprises) pendant cette séance sont effacées : une copie laissée pour
+        « Plus tard » reste proposée au prochain lancement."""
+        if self._secours.pop(chemin, None) is not None:
+            secours.effacer(chemin)
+
+    def _proposer_secours(self):
+        """Au lancement : des modifications non enregistrées ont survécu à un plantage ? On propose de les reprendre."""
+        copies = [c for c in secours.lister() if c["chemin"].is_file()]
+        if not copies:
+            return
+        racine = Path(self.racine).resolve()
+
+        def projet_de(chemin: Path):
+            try:
+                return racine / chemin.resolve().relative_to(racine).parts[0]
+            except (ValueError, IndexError):
+                return None
+
+        projet = projet_de(copies[0]["chemin"])  # la copie la plus récente choisit le projet
+        copies = [c for c in copies if projet and projet_de(c["chemin"]) == projet]
+        if not copies:
+            return
+        lignes = []
+        for c in copies:
+            quand = datetime.datetime.fromtimestamp(c["date"]).strftime("%d/%m à %H:%M")
+            lignes.append(f"• {html.escape(c['chemin'].name)} — copie du {quand}"
+                          + (" <i>(le fichier a changé depuis)</i>" if c["change"] else ""))
+        boite = QMessageBox(QMessageBox.Icon.Question, "Modifications non enregistrées",
+                            f"{NOM} s'est fermé sans enregistrer ces modifications du projet "
+                            f"<b>{html.escape(projet.name)}</b> (plantage, coupure de courant…) :<br><br>"
+                            + "<br>".join(lignes) + "<br><br>Les récupérer ? Les fichiers s'ouvrent avec leur copie, "
+                            "sans être enregistrés : vérifie-les, puis Ctrl+S. Ctrl+Z revient à la version du disque.",
+                            parent=self)
+        b_oui = boite.addButton("Récupérer", QMessageBox.ButtonRole.AcceptRole)
+        boite.addButton("Plus tard", QMessageBox.ButtonRole.RejectRole)
+        b_non = boite.addButton("Supprimer les copies", QMessageBox.ButtonRole.DestructiveRole)
+        boite.setDefaultButton(b_oui)
+        boite.exec()
+        if boite.clickedButton() is b_non:
+            for c in copies:
+                secours.effacer(c["chemin"])
+            return
+        if boite.clickedButton() is not b_oui:
+            return
+        if not (self.projet and self.projet.chemin == projet.resolve()):
+            self.ouvrir_projet(projet, ouvrir_principal=False)
+            if not (self.projet and self.projet.chemin == projet.resolve()):
+                return
+        for c in copies:
+            ed = self.ouvrir_fichier(c["chemin"])
+            if ed is None or ed.toPlainText() == c["texte"]:
+                continue
+            curseur = QTextCursor(ed.document())  # une seule étape : Ctrl+Z revient au fichier enregistré
+            curseur.select(QTextCursor.SelectionType.Document)
+            curseur.insertText(c["texte"])
+            self._secours[ed.chemin] = c["texte"]
+        self.toast.montrer(f"✔ {len(copies)} fichier{'s' if len(copies) > 1 else ''} récupéré"
+                           f"{'s' if len(copies) > 1 else ''} : vérifie puis Ctrl+S", 3500)
 
     def _fermer_tous_onglets(self) -> bool:
         while self.onglets.count():
@@ -1101,8 +1190,14 @@ class FenetrePrincipale(QMainWindow):
         self.d_sortie.raise_()
         self._controle_broches(fqbn)
         self.console.ecrire(f"Compilation de {self.projet.nom} pour {fqbn}…", "info")
+        self._etape = "Compilation…"
+        self._placer_bande()
+        self.bande.demarrer()
 
         def fin(ok, sortie):
+            if not puis or not ok:
+                self._etape = ""
+                self.bande.terminer(ok)
             self._noter("derniere_compilation", {"ok": ok})
             if ok:
                 self._afficher_memoire(memoire(sortie))
@@ -1235,8 +1330,18 @@ class FenetrePrincipale(QMainWindow):
 
         def apres_compilation():
             self.console.ecrire(f"Téléversement vers {port}… ne débranche pas la carte.", "info")
+            self._avancement = Avancement()
+            self._etape = self._avancement.texte()
+            self.bande.demarrer()
+            self.cli.sortie.connect(self._suivre_televersement)
 
             def fin(ok, _):
+                try:
+                    self.cli.sortie.disconnect(self._suivre_televersement)
+                except (RuntimeError, TypeError):
+                    pass
+                self._etape = ""
+                self.bande.terminer(ok)
                 if ok:
                     self._noter("dernier_televersement", {"carte": fqbn, "port": port})
                 self.console.ecrire("✔ Téléversement réussi et vérifié." if ok else
@@ -1250,6 +1355,31 @@ class FenetrePrincipale(QMainWindow):
 
         self.verifier(puis=apres_compilation, effacer=False)
 
+    def _suivre_televersement(self, texte, _genre=""):
+        """Étape et pourcentage lus dans la sortie d'arduino-cli : bande de progression et barre d'état."""
+        self._avancement.lire(texte)
+        if self._avancement.fraction is not None:
+            self.bande.avancer(self._avancement.fraction)
+        if self._avancement.texte() != self._etape:
+            self._etape = self._avancement.texte()
+            self._maj_etat(self._etape)
+
+    def _placer_bande(self):
+        """Juste sous la barre d'outils (ou sous le menu si elle est cachée ou rangée sur un côté)."""
+        tb = getattr(self, "barre", None)
+        if tb and tb.isVisible() and not tb.isFloating() \
+                and self.toolBarArea(tb) == Qt.ToolBarArea.TopToolBarArea:
+            y = tb.geometry().bottom() + 1
+        else:
+            y = self.menuBar().geometry().bottom() + 1
+        self.bande.setGeometry(0, y, self.width(), self.bande.HAUTEUR)
+        self.bande.raise_()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "bande"):
+            self._placer_bande()
+
     def sauvegarde_manuelle(self):
         if self._projet_requis() and self.tout_enregistrer():
             self.console.ecrire(f"Sauvegarde : {self.projet.sauvegarder().name}", "ok")
@@ -1261,7 +1391,7 @@ class FenetrePrincipale(QMainWindow):
         for a in (self.a_verifier, self.a_televerser, self.a_nouveau):
             a.setEnabled(not occupe)
         self.a_arreter.setEnabled(occupe)
-        self._maj_etat("En cours…" if occupe else "")
+        self._maj_etat((self._etape or "En cours…") if occupe else "")
 
     def _maj_etat(self, extra=""):
         carte = self.cb_carte.currentText().split("  (")[0] if self.cb_carte.currentData() else ""

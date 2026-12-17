@@ -1,3 +1,32 @@
+## Nouveautés de la 1.21.0
+
+- **Référence analogique (AREF) contrôlée** : à chaque vérification, l'appli signale en rouge (aussi dans la
+  fenêtre de téléversement) :
+  - un `analogRead()` fait avant `analogReference(EXTERNAL)` : jusque-là, AREF est reliée au 5V à l'intérieur de la
+    puce, et une tension déjà présente sur AREF crée un court-circuit qui peut détruire le convertisseur ;
+  - EXTERNAL mélangée avec une autre référence (DEFAULT, INTERNAL…) dans le même programme.
+  Elle repère aussi une référence qui n'existe pas sur la carte (INTERNAL1V1 sur un Uno, INTERNAL sur une Mega,
+  analogReference sur ESP), et rappelle la tension permise sur AREF.
+- **Batteries et convertisseurs dans le catalogue** (nouvelle catégorie Alimentation) : accu LiPo, accu 18650,
+  4 piles AA, pile 9 V, module de charge TP4056 avec ou sans protection, élévateur MT3608 et abaisseur LM2596.
+  Le Circuit contrôle l'endroit où chacun est branché :
+  - une LiPo (4,2 V chargée) sur la broche 3,3 V, ou 4 piles AA neuves (6,4 V) sur la broche 5V : alerte rouge ;
+  - une LiPo sur la broche 5V : tension trop faible, l'élévateur MT3608 est conseillé ;
+  - une batterie sur l'alimentation externe : sa tension la plus haute est proposée pour le champ « Alim externe »,
+    et une tension indiquée qui ne lui correspond pas est signalée ;
+  - un TP4056 sans protection : risque de décharge profonde de l'accu ;
+  - un convertisseur : rappel de régler sa sortie au multimètre avant de brancher, jusqu'à ce que « Sortie réglée et
+    mesurée au multimètre » soit cochée.
+- **Copie de secours automatique** : toutes les 30 secondes, tes modifications non enregistrées sont copiées à
+  l'abri, hors du projet. Après un plantage ou une coupure de courant, l'appli te propose de les récupérer au
+  lancement suivant : les fichiers s'ouvrent avec leur copie, sans être enregistrés (Ctrl+Z revient à la version
+  du disque). « Plus tard » garde les copies, « Supprimer les copies » les efface.
+- **Bande de progression animée** : pendant la compilation et le téléversement, une fine bande lumineuse aux
+  couleurs du thème glisse sous la barre d'outils, avec l'étape dans la barre d'état. Sur ESP32 et ESP8266, elle
+  se remplit selon le pourcentage réel d'écriture (« Téléversement · écriture 45 % », puis « vérification… »).
+  À la fin, elle se remplit puis s'efface, ou passe au rouge en cas d'échec.
+  Sans animations (Affichage > Apparence), elle reste fixe.
+
 ## Nouveautés de la 1.20.0
 
 - **Radio nRF24L01 et écran e-paper dans le catalogue** :

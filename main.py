@@ -106,6 +106,43 @@ def auto_test(app):
         sys.exit(21)
     if editor.lignes_modifiees(["a", "b", "c"], ["a", "B", "c", "d"]) != ({1: "modif", 3: "ajout"}, set()):
         sys.exit(22)  # marques de modification dans la marge
+    if not any(a.grave and "AREF" in a.texte for a in broches.analyser(  # analogRead avant EXTERNAL
+            {"a.ino": "void setup() {\n  analogRead(A0);\n  analogReference(EXTERNAL);\n}\nvoid loop() {}"},
+            "arduino:avr:uno")):
+        sys.exit(23)
+    circ10 = {"version": 1, "composants": []}  # accu LiPo (4,2 V) sur la broche 3,3 V d'un ESP32
+    circuit.ajouter(circ10, composants.PAR_ID["lipo"])["liaisons"]["+"] = "3V3"
+    cc10 = circuit.carte_circuit("esp32:esp32:esp32")
+    lec10 = circuit.lire_code({"a.ino": ""}, circ10, cc10)
+    if not any(r.niveau == "grave" and "4,2 V" in r.texte for r in circuit.verifier(circ10, lec10, cc10)):
+        sys.exit(24)
+    import tempfile  # copie de secours : écrite, retrouvée, effacée
+    from pathlib import Path
+    from forge import secours
+    with tempfile.TemporaryDirectory() as d:
+        secours.DOSSIER = Path(d)
+        secours.ecrire(Path(d) / "a.ino", "é😀")
+        trouve = secours.lister()
+        secours.effacer(Path(d) / "a.ino")
+        if len(trouve) != 1 or trouve[0]["texte"] != "é😀" or secours.lister():
+            sys.exit(25)
+        secours.DOSSIER = None
+    from forge.cli import Avancement  # pourcentage du téléversement (avrdude)
+    av = Avancement()
+    for morceau in ("Writing | ", "#" * 25):
+        av.lire(morceau)
+    if av.fraction != 0.5 or "50 %" not in av.texte():
+        sys.exit(26)
+    from PySide6.QtWidgets import QWidget  # bande de progression dessinée sans erreur
+    hote = QWidget()
+    hote.resize(400, 50)
+    bande = animations.BandeProgression(hote)
+    bande.setGeometry(0, 0, 400, bande.HAUTEUR)
+    bande.demarrer()
+    bande.avancer(0.4)
+    if bande.grab().isNull():
+        sys.exit(27)
+    bande.terminer(True)
     # vraie poignée de main TLS en local : vérifie le moteur TLS de Qt embarqué sous Windows
     srv = session.ServeurSession("test", {"test.ino": ""}, "test", port=0, parent=app)
     cli = session.ClientSession(app)
